@@ -7,6 +7,7 @@ import {
   Layers,
   Copy,
   Check,
+  AlertTriangle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -29,11 +30,10 @@ export function IndexAdvisor() {
   const queryPlan = usePlaygroundStore((s) => s.queryPlan);
   const extendedSchema = usePlaygroundStore((s) => s.extendedSchema);
   const applyIndex = usePlaygroundStore((s) => s.applyIndex);
-  const runExplain = usePlaygroundStore((s) => s.runExplain);
-  const loadExtendedSchema = usePlaygroundStore((s) => s.loadExtendedSchema);
 
   const [applyingIndex, setApplyingIndex] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [applyError, setApplyError] = useState<string | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<string | null>(null);
 
   // Generate intelligent recommendations based on active query & query plan
@@ -126,14 +126,13 @@ export function IndexAdvisor() {
   const handleApply = async (rec: IndexRecommendation) => {
     setApplyingIndex(rec.suggestedName);
     setSuccessMessage(null);
+    setApplyError(null);
     try {
-      const ok = await applyIndex(rec.createSql);
-      if (ok) {
-        setSuccessMessage(`Successfully applied index "${rec.suggestedName}" to device database.`);
-        // Reload schema and re-run explain to update query plan
-        await loadExtendedSchema();
-        await runExplain(query);
-      }
+      // applyIndex reloads the schema and re-runs the plan on success.
+      await applyIndex(rec.createSql);
+      setSuccessMessage(`Successfully applied index "${rec.suggestedName}" to device database.`);
+    } catch (e) {
+      setApplyError(e instanceof Error ? e.message : String(e));
     } finally {
       setApplyingIndex(null);
     }
@@ -171,6 +170,26 @@ export function IndexAdvisor() {
               type="button"
               onClick={() => setSuccessMessage(null)}
               className="text-xs text-muted-foreground hover:text-foreground"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {applyError && (
+          <div
+            role="alert"
+            className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-red-400 text-xs flex items-start justify-between gap-2 font-mono"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="size-4 shrink-0 mt-px" />
+              <span>Index not applied to the device: {applyError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setApplyError(null)}
+              className="text-xs text-muted-foreground hover:text-foreground"
+              aria-label="Dismiss"
             >
               ✕
             </button>

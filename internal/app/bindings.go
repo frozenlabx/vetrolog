@@ -146,25 +146,33 @@ func (a *App) AdbExecuteQuery(deviceID, packageName, remotePath, sqlQuery string
 }
 
 // AdbUpdateRow updates a row in the device SQLite database
-func (a *App) AdbUpdateRow(deviceID, packageName, remotePath, tableName, primaryKeyJSON, newValuesJSON string) bool {
+// The error (if any) rejects the JS promise with a message the UI shows.
+func (a *App) AdbUpdateRow(deviceID, packageName, remotePath, tableName, primaryKeyJSON, newValuesJSON string) (bool, error) {
 	var pk map[string]interface{}
 	var values map[string]interface{}
 	if err := json.Unmarshal([]byte(primaryKeyJSON), &pk); err != nil {
-		return false
+		return false, fmt.Errorf("invalid primary key: %w", err)
 	}
 	if err := json.Unmarshal([]byte(newValuesJSON), &values); err != nil {
-		return false
+		return false, fmt.Errorf("invalid values: %w", err)
 	}
-	return adb.GetService().UpdateRow(deviceID, packageName, remotePath, tableName, pk, values) == nil
+	if err := adb.GetService().UpdateRow(deviceID, packageName, remotePath, tableName, pk, values); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // AdbDeleteRow removes a row from the device SQLite database
-func (a *App) AdbDeleteRow(deviceID, packageName, remotePath, tableName, primaryKeyJSON string) bool {
+// The error (if any) rejects the JS promise with a message the UI shows.
+func (a *App) AdbDeleteRow(deviceID, packageName, remotePath, tableName, primaryKeyJSON string) (bool, error) {
 	var pk map[string]interface{}
 	if err := json.Unmarshal([]byte(primaryKeyJSON), &pk); err != nil {
-		return false
+		return false, fmt.Errorf("invalid primary key: %w", err)
 	}
-	return adb.GetService().DeleteRow(deviceID, packageName, remotePath, tableName, pk) == nil
+	if err := adb.GetService().DeleteRow(deviceID, packageName, remotePath, tableName, pk); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // AdbExplainQuery analyzes a query using SQLite's EXPLAIN QUERY PLAN and builds an operation tree

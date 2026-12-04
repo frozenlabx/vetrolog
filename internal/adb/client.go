@@ -256,6 +256,48 @@ func (c *Client) PushToSandbox(deviceID, packageName, localSourcePath, remoteDes
 	return nil
 }
 
+// replaceOKMarker is echoed only when every step of ReplaceDatabase succeeded.
+// Older adb versions do not propagate the remote exit status, so success is
+// confirmed from the output instead.
+const replaceOKMarker = "VETROLOG_REPLACE_OK"
+
+// ReplaceDatabase installs tmpPath (already pushed) as the SQLite database at
+// dbPath. It first checks the pushed file has the expected size, then removes
+// the database's -wal, -shm and -journal files so SQLite cannot replay stale
+// state over the new content, and finally renames tmpPath over dbPath (an
+// atomic rename within the same directory). Nothing is changed if the size
+// check fails.
+func (c *Client) ReplaceDatabase(deviceID, packageName, tmpPath, dbPath string, expectedSize int64) error {
+	if err := validateTarget(packageName, tmpPath); err != nil {
+		return err
+	}
+	if err := validateTarget(packageName, dbPath); err != nil {
+		return err
+	}
+	q := QuotePosixShell
+	script := fmt.Sprintf(
+		`[ "$(wc -c < %s)" -eq %d ] && rm -f %s %s %s && mv -f %s %s && echo %s`,
+		q(tmpPath), expectedSize,
+		q(dbPath+"-wal"), q(dbPath+"-shm"), q(dbPath+"-journal"),
+		q(tmpPath), q(dbPath),
+		replaceOKMarker,
+	)
+	out, err := c.RunAsScript(deviceID, packageName, script)
+	if err != nil || !strings.Contains(out, replaceOKMarker) {
+		return fmt.Errorf("failed to install database on device (size check or rename failed): %v %s", err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// RemoveSandboxFile deletes a file in the app sandbox, ignoring "not found".
+func (c *Client) RemoveSandboxFile(deviceID, packageName, remotePath string) error {
+	if err := validateTarget(packageName, remotePath); err != nil {
+		return err
+	}
+	_, err := c.RunAs(deviceID, packageName, "rm", "-f", remotePath)
+	return err
+}
+
 // CopyFile helper for caching
 func CopyFile(src, dst string) error {
 	in, err := os.Open(src)

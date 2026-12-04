@@ -49,6 +49,9 @@ interface AdbState {
   discoveryMessage: string;
   isAdbMode: boolean;
   isLiveSync: boolean;
+  /** Why the last row edit/delete was not saved to the device, if it failed. */
+  writeError: string | null;
+  clearWriteError: () => void;
 
   fetchDevices: () => Promise<void>;
   selectDevice: (deviceId: string) => Promise<void>;
@@ -65,6 +68,13 @@ interface AdbState {
   deleteRow: (tableName: string, pk: Record<string, any>) => Promise<boolean>;
   setSelectedDbRemotePath: (path: string | null) => void;
   resetAdbState: () => void;
+}
+
+// Wails rejects with a plain string; fetch paths throw Error.
+function errorMessage(e: unknown, fallback: string): string {
+  if (typeof e === 'string' && e) return e;
+  if (e instanceof Error && e.message) return e.message;
+  return fallback;
 }
 
 let isPollingInProgress = false;
@@ -98,6 +108,8 @@ export const useAdbStore = create<AdbState>((set, get) => ({
   discoveryMessage: 'Detecting connected Android devices via ADB...',
   isAdbMode: false,
   isLiveSync: true,
+  writeError: null,
+  clearWriteError: () => set({ writeError: null }),
 
   toggleLiveSync: () => {
     const next = !get().isLiveSync;
@@ -591,6 +603,7 @@ export const useAdbStore = create<AdbState>((set, get) => ({
 
     if (!deviceId || !packageName || !remotePath) return false;
 
+    set({ writeError: null });
     try {
       const success = await apiBridge.updateRow(
         deviceId,
@@ -608,6 +621,9 @@ export const useAdbStore = create<AdbState>((set, get) => ({
       return success;
     } catch (e) {
       console.error('Error updating ADB row:', e);
+      set({ writeError: errorMessage(e, 'The row could not be updated on the device.') });
+      // Reload so the grid shows what the device really holds.
+      get().loadTableData(tableName);
     }
     return false;
   },
@@ -623,6 +639,7 @@ export const useAdbStore = create<AdbState>((set, get) => ({
 
     if (!deviceId || !packageName || !remotePath) return false;
 
+    set({ writeError: null });
     try {
       const success = await apiBridge.deleteRow(
         deviceId,
@@ -639,6 +656,8 @@ export const useAdbStore = create<AdbState>((set, get) => ({
       return success;
     } catch (e) {
       console.error('Error deleting ADB row:', e);
+      set({ writeError: errorMessage(e, 'The row could not be deleted on the device.') });
+      get().loadTableData(tableName);
     }
     return false;
   },

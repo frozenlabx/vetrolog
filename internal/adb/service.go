@@ -1,6 +1,7 @@
 package adb
 
 import (
+	"context"
 	"database/sql"
 	"encoding/xml"
 	"fmt"
@@ -112,8 +113,10 @@ func (s *Service) getOrOpenDB(localPath string) (*sql.DB, error) {
 	newDB.SetMaxIdleConns(4)
 	newDB.SetConnMaxIdleTime(5 * time.Minute)
 
+	// No journal_mode change here: the mode is stored in the database header, so
+	// switching the local copy to WAL would convert the app's database when it is
+	// pushed back. The copy keeps whatever mode the app uses.
 	pragmas := []string{
-		"PRAGMA journal_mode = WAL;",
 		"PRAGMA synchronous = NORMAL;",
 		"PRAGMA cache_size = -64000;",   // 64MB memory page cache
 		"PRAGMA temp_store = MEMORY;",
@@ -198,11 +201,6 @@ func (s *Service) ensureDatabaseSynced(deviceID, packageName, remotePath string,
 		walStat, walFound = stats[fileName+"-wal"]
 	}
 
-	shmStat, shmFound := stats[remotePath+"-shm"]
-	if !shmFound {
-		shmStat, shmFound = stats[fileName+"-shm"]
-	}
-
 	journalStat, journalFound := stats[remotePath+"-journal"]
 	if !journalFound {
 		journalStat, journalFound = stats[fileName+"-journal"]
@@ -219,50 +217,195 @@ func (s *Service) ensureDatabaseSynced(deviceID, packageName, remotePath string,
 
 	needFullPull := !localExists || (mainFound && (mainStat.size != entry.mainStat.size || mainStat.mtime != entry.mainStat.mtime))
 
-	if needFullPull {
+	hasWal := walFound && walStat.size > 0
+	hasJournal := journalFound && journalStat.size > 0
+	needWal := hasWal && (needFullPull || walStat.size != entry.walStat.size || walStat.mtime != entry.walStat.mtime)
+	needJournal := hasJournal && (needFullPull || journalStat.size != entry.journalStat.size || journalStat.mtime != entry.journalStat.mtime)
+	dropWal := !hasWal && entry.walStat.size > 0
+	dropJournal := !hasJournal && entry.journalStat.size > 0
+
+	if needFullPull || needWal || needJournal || dropWal || dropJournal {
+		// Open connections keep the previous -wal/-journal open (pulls replace
+		// files by rename), so they would keep reading or even writing stale
+		// state. Close them, and drop -shm: it is a cache SQLite rebuilds from
+		// -wal, and one copied from the device would not match this host.
 		s.closePoolDB(localPath)
-		if err := s.client.ExecOutCat(deviceID, packageName, remotePath, localPath); err != nil {
-			return nil, err
-		}
-		entry.mainStat = mainStat
-		entry.tableCounts = make(map[string]int64) // Invalidate cached counts
-	}
-
-	// Sync or cleanup -wal
-	if walFound && walStat.size > 0 {
-		if needFullPull || walStat.size != entry.walStat.size || walStat.mtime != entry.walStat.mtime {
-			_ = s.client.ExecOutCat(deviceID, packageName, remotePath+"-wal", localPath+"-wal")
-			entry.walStat = walStat
-		}
-	} else if entry.walStat.size > 0 {
-		_ = os.Remove(localPath + "-wal")
-		entry.walStat = remoteFileStat{}
-	}
-
-	// Sync or cleanup -shm
-	if shmFound && shmStat.size > 0 {
-		if needFullPull || shmStat.size != entry.shmStat.size {
-			_ = s.client.ExecOutCat(deviceID, packageName, remotePath+"-shm", localPath+"-shm")
-			entry.shmStat = shmStat
-		}
-	} else if entry.shmStat.size > 0 {
 		_ = os.Remove(localPath + "-shm")
-		entry.shmStat = remoteFileStat{}
-	}
 
-	// Sync or cleanup -journal
-	if journalFound && journalStat.size > 0 {
-		if needFullPull || journalStat.size != entry.journalStat.size {
-			_ = s.client.ExecOutCat(deviceID, packageName, remotePath+"-journal", localPath+"-journal")
-			entry.journalStat = journalStat
+		if needFullPull {
+			if err := s.client.ExecOutCat(deviceID, packageName, remotePath, localPath); err != nil {
+				return nil, err
+			}
+			entry.mainStat = mainStat
+			entry.tableCounts = make(map[string]int64) // Invalidate cached counts
 		}
-	} else if entry.journalStat.size > 0 {
-		_ = os.Remove(localPath + "-journal")
-		entry.journalStat = remoteFileStat{}
+
+		// A missing -wal or -journal would silently drop the app's newest data
+		// (and a later write-back would erase it on the device), so failures here
+		// are errors, and the copy is marked stale to force a full retry.
+		if needWal {
+			if err := s.client.ExecOutCat(deviceID, packageName, remotePath+"-wal", localPath+"-wal"); err != nil {
+				entry.mainStat = remoteFileStat{}
+				return nil, fmt.Errorf("failed to pull %s-wal: %w", remotePath, err)
+			}
+			entry.walStat = walStat
+		} else if dropWal {
+			_ = os.Remove(localPath + "-wal")
+			entry.walStat = remoteFileStat{}
+		}
+
+		if needJournal {
+			if err := s.client.ExecOutCat(deviceID, packageName, remotePath+"-journal", localPath+"-journal"); err != nil {
+				entry.mainStat = remoteFileStat{}
+				return nil, fmt.Errorf("failed to pull %s-journal: %w", remotePath, err)
+			}
+			entry.journalStat = journalStat
+		} else if dropJournal {
+			_ = os.Remove(localPath + "-journal")
+			entry.journalStat = remoteFileStat{}
+		}
 	}
 
 	entry.lastChecked = time.Now()
 	return entry, nil
+}
+
+// ErrAppRunning is returned when a write is attempted while the app is running.
+type ErrAppRunning struct{ PackageName string }
+
+func (e ErrAppRunning) Error() string {
+	return fmt.Sprintf("%s is running on the device. Close the app (or stop it from Android Studio) before editing its database: "+
+		"VetroLog saves changes by replacing the database file, which would corrupt it while the app has it open.", e.PackageName)
+}
+
+// isAppProcessRunning reports whether any process of the app is alive,
+// including secondary processes such as "com.example.app:service".
+func (s *Service) isAppProcessRunning(deviceID, packageName string) bool {
+	if out, err := s.client.RunDeviceShell(deviceID, "ps", "-A", "-o", "NAME"); err == nil && strings.Contains(out, "NAME") {
+		for _, line := range strings.Split(out, "\n") {
+			name := strings.TrimSpace(line)
+			if name == packageName || strings.HasPrefix(name, packageName+":") {
+				return true
+			}
+		}
+		return false
+	}
+	// Older Android ps does not support -A/-o: fall back to the main process.
+	return s.IsAppRunning(deviceID, packageName)
+}
+
+// applyWrite runs mutate against a freshly synced local copy of the database
+// and installs the result on the device. If the change cannot be installed,
+// the local copy is discarded so it cannot drift from the device.
+func (s *Service) applyWrite(deviceID, packageName, remotePath string, mutate func(ctx context.Context, conn *sql.Conn) error) error {
+	if s.isAppProcessRunning(deviceID, packageName) {
+		return ErrAppRunning{PackageName: packageName}
+	}
+
+	entry, err := s.ensureDatabaseSynced(deviceID, packageName, remotePath, true)
+	if err != nil {
+		return err
+	}
+
+	// Hold the entry lock for the whole write so no sync or other write can
+	// replace or reopen the local copy underneath it.
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	db, err := s.getOrOpenDB(entry.localPath)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+
+	var before int64
+	_ = conn.QueryRowContext(ctx, "SELECT total_changes()").Scan(&before)
+
+	if mutateErr := mutate(ctx, conn); mutateErr != nil {
+		// A multi-statement input may have applied some statements before
+		// failing; if anything changed, the copy no longer matches the device.
+		var after int64
+		_ = conn.QueryRowContext(ctx, "SELECT total_changes()").Scan(&after)
+		_ = conn.Close()
+		if after != before {
+			s.discardLocalCopyLocked(entry)
+		}
+		return mutateErr
+	}
+
+	writeErr := s.writeBack(ctx, conn, deviceID, packageName, remotePath, entry.localPath)
+	_ = conn.Close()
+	if writeErr != nil {
+		s.discardLocalCopyLocked(entry)
+		return fmt.Errorf("the change was not saved to the device: %w", writeErr)
+	}
+
+	// The device now holds exactly the local main file. Forget the old remote
+	// stats so the next sync re-stats and adopts it without a re-download.
+	entry.mainStat = remoteFileStat{}
+	entry.walStat = remoteFileStat{}
+	entry.shmStat = remoteFileStat{}
+	entry.journalStat = remoteFileStat{}
+	entry.lastChecked = time.Time{}
+	entry.tableCounts = make(map[string]int64)
+	return nil
+}
+
+// writeBack folds all local changes into the main file, verifies it, and
+// installs it on the device via a temp file and an atomic rename.
+func (s *Service) writeBack(ctx context.Context, conn *sql.Conn, deviceID, packageName, remotePath, localPath string) error {
+	// For a WAL database, TRUNCATE copies every frame into the main file and
+	// empties the -wal; it is a no-op returning (0, -1, -1) otherwise.
+	var busy, logFrames, checkpointed int64
+	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("checkpoint failed: %w", err)
+	}
+	if busy != 0 || logFrames != checkpointed {
+		return fmt.Errorf("checkpoint incomplete (busy=%d, frames=%d, checkpointed=%d)", busy, logFrames, checkpointed)
+	}
+
+	var check string
+	if err := conn.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check); err != nil {
+		return fmt.Errorf("integrity check failed: %w", err)
+	}
+	if check != "ok" {
+		return fmt.Errorf("integrity check failed: %s", check)
+	}
+
+	fi, err := os.Stat(localPath)
+	if err != nil {
+		return err
+	}
+
+	tmpRemote := remotePath + ".vetrolog-tmp"
+	if err := s.client.PushToSandbox(deviceID, packageName, localPath, tmpRemote); err != nil {
+		_ = s.client.RemoveSandboxFile(deviceID, packageName, tmpRemote)
+		return err
+	}
+	if err := s.client.ReplaceDatabase(deviceID, packageName, tmpRemote, remotePath, fi.Size()); err != nil {
+		_ = s.client.RemoveSandboxFile(deviceID, packageName, tmpRemote)
+		return err
+	}
+	return nil
+}
+
+// discardLocalCopyLocked deletes the cached copy so the next read re-pulls the
+// device's real state. The caller must hold entry.mu.
+func (s *Service) discardLocalCopyLocked(entry *dbCacheEntry) {
+	s.closePoolDB(entry.localPath)
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		_ = os.Remove(entry.localPath + suffix)
+	}
+	entry.mainStat = remoteFileStat{}
+	entry.walStat = remoteFileStat{}
+	entry.shmStat = remoteFileStat{}
+	entry.journalStat = remoteFileStat{}
+	entry.lastChecked = time.Time{}
+	entry.tableCounts = make(map[string]int64)
 }
 
 // ListDevices discovers all USB and Wi-Fi ADB devices attached to the host.
@@ -738,8 +881,17 @@ func (s *Service) ExecuteQuery(deviceID, packageName, remotePath, sqlQuery strin
 		}, nil
 	}
 
-	// Mutation query (INSERT, UPDATE, DELETE, etc.)
-	res, err := db.Exec(sqlQuery)
+	// Mutation query (INSERT, UPDATE, DELETE, etc.): applied to a fresh copy and
+	// installed on the device; it only reports success once the device has it.
+	var affected int64
+	err = s.applyWrite(deviceID, packageName, remotePath, func(ctx context.Context, conn *sql.Conn) error {
+		res, execErr := conn.ExecContext(ctx, sqlQuery)
+		if execErr != nil {
+			return execErr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
 	elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
 		return &QueryExecResult{
@@ -751,18 +903,6 @@ func (s *Service) ExecuteQuery(deviceID, packageName, remotePath, sqlQuery strin
 			Error:      err.Error(),
 		}, nil
 	}
-
-	affected, _ := res.RowsAffected()
-
-	// Checkpoint WAL so main database file contains all mutations before pushing
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-
-	// Push updated SQLite database back to the device sandbox
-	_ = s.client.PushToSandbox(deviceID, packageName, localPath, remotePath)
-
-	entry.mu.Lock()
-	entry.tableCounts = make(map[string]int64)
-	entry.mu.Unlock()
 
 	return &QueryExecResult{
 		Query:      sqlQuery,
@@ -776,17 +916,6 @@ func (s *Service) ExecuteQuery(deviceID, packageName, remotePath, sqlQuery strin
 
 // UpdateRow updates a row in the SQLite database and syncs back to device.
 func (s *Service) UpdateRow(deviceID, packageName, remotePath, tableName string, pk map[string]interface{}, values map[string]interface{}) error {
-	entry, err := s.ensureDatabaseSynced(deviceID, packageName, remotePath, false)
-	if err != nil {
-		return err
-	}
-	localPath := entry.localPath
-
-	db, err := s.getOrOpenDB(localPath)
-	if err != nil {
-		return err
-	}
-
 	var setClauses []string
 	var args []interface{}
 	for k, v := range values {
@@ -800,29 +929,21 @@ func (s *Service) UpdateRow(deviceID, packageName, remotePath, tableName string,
 		args = append(args, v)
 	}
 
-	query := fmt.Sprintf("UPDATE \"%s\" SET %s WHERE %s", escapeSqliteIdentifier(tableName), strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
-	_, err = db.Exec(query, args...)
-	if err != nil {
-		return err
+	if len(setClauses) == 0 {
+		return fmt.Errorf("no column values given to update")
+	}
+	if len(whereClauses) == 0 {
+		return fmt.Errorf("no primary key given: refusing to update without a row key")
 	}
 
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-	return s.client.PushToSandbox(deviceID, packageName, localPath, remotePath)
+	query := fmt.Sprintf("UPDATE \"%s\" SET %s WHERE %s", escapeSqliteIdentifier(tableName), strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
+	return s.applyWrite(deviceID, packageName, remotePath, func(ctx context.Context, conn *sql.Conn) error {
+		return execSingleRow(ctx, conn, query, args...)
+	})
 }
 
 // DeleteRow deletes a row in the SQLite database and syncs back to device.
 func (s *Service) DeleteRow(deviceID, packageName, remotePath, tableName string, pk map[string]interface{}) error {
-	entry, err := s.ensureDatabaseSynced(deviceID, packageName, remotePath, false)
-	if err != nil {
-		return err
-	}
-	localPath := entry.localPath
-
-	db, err := s.getOrOpenDB(localPath)
-	if err != nil {
-		return err
-	}
-
 	var whereClauses []string
 	var args []interface{}
 	for k, v := range pk {
@@ -830,14 +951,44 @@ func (s *Service) DeleteRow(deviceID, packageName, remotePath, tableName string,
 		args = append(args, v)
 	}
 
+	if len(whereClauses) == 0 {
+		return fmt.Errorf("no primary key given: refusing to delete without a row key")
+	}
+
 	query := fmt.Sprintf("DELETE FROM \"%s\" WHERE %s", escapeSqliteIdentifier(tableName), strings.Join(whereClauses, " AND "))
-	_, err = db.Exec(query, args...)
+	return s.applyWrite(deviceID, packageName, remotePath, func(ctx context.Context, conn *sql.Conn) error {
+		return execSingleRow(ctx, conn, query, args...)
+	})
+}
+
+// execSingleRow runs a row-level UPDATE or DELETE in a transaction and commits
+// only if it changed exactly one row. A key that matches nothing (the row was
+// changed on the device) or several rows (the "key" is not unique) is refused
+// and rolled back, so a grid edit can never touch rows the user did not see.
+func execSingleRow(ctx context.Context, conn *sql.Conn, query string, args ...interface{}) error {
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-	return s.client.PushToSandbox(deviceID, packageName, localPath, remotePath)
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	switch {
+	case n == 0:
+		_ = tx.Rollback()
+		return fmt.Errorf("no row matched the key; it may have been changed or deleted on the device. Refresh and try again")
+	case n > 1:
+		_ = tx.Rollback()
+		return fmt.Errorf("the key matched %d rows, not one; nothing was changed. Edit rows only through a table's primary key", n)
+	}
+	return tx.Commit()
 }
 
 func (s *Service) getLocalCachePath(deviceID, packageName, fileName string) string {
@@ -1334,24 +1485,10 @@ func (s *Service) GetDatabaseSchemaExtended(deviceID, packageName, remotePath st
 
 // CreateIndex executes a CREATE INDEX DDL statement and syncs back to the mobile device.
 func (s *Service) CreateIndex(deviceID, packageName, remotePath, indexSql string) error {
-	entry, err := s.ensureDatabaseSynced(deviceID, packageName, remotePath, false)
-	if err != nil {
+	return s.applyWrite(deviceID, packageName, remotePath, func(ctx context.Context, conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, indexSql)
 		return err
-	}
-	localPath := entry.localPath
-
-	db, err := s.getOrOpenDB(localPath)
-	if err != nil {
-		return err
-	}
-
-	_, err = db.Exec(indexSql)
-	if err != nil {
-		return err
-	}
-
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-	return s.client.PushToSandbox(deviceID, packageName, localPath, remotePath)
+	})
 }
 
 func (s *Service) getTableForeignKeys(db *sql.DB, tableName string) ([]ForeignKeyMeta, error) {
