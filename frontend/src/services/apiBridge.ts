@@ -453,6 +453,11 @@ export const apiBridge = {
         return false;
       }
     }
+    // In Web / VS Code mode, open the download / release link directly
+    if (typeof window !== 'undefined' && assetUrl) {
+      window.open(assetUrl, '_blank');
+      return true;
+    }
     return false;
   },
 

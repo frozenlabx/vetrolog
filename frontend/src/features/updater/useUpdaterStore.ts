@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { apiBridge, UpdateInfoBridge } from '@/services/apiBridge';
+import { apiBridge, UpdateInfoBridge, isWailsApp } from '@/services/apiBridge';
 import { EventsOn } from '@/../wailsjs/runtime/runtime';
 
 export type UpdaterStatus =
@@ -76,7 +76,8 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       set({ status: 'idle', updateInfo: info });
 
       // If update is available and assetUrl is found, automatically trigger background download
-      if (info.assetUrl) {
+      // ONLY in standalone desktop Wails app. Web / Extension modes notify the user to view or update via Marketplace.
+      if (isWailsApp() && info.assetUrl) {
         await get().startDownload();
       }
     } catch (err: any) {
@@ -87,7 +88,17 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
   startDownload: async () => {
     const { updateInfo } = get();
-    if (!updateInfo || !updateInfo.assetUrl) return;
+    if (!updateInfo) return;
+
+    // In Web / VS Code Extension mode, open release link directly in browser
+    if (!isWailsApp()) {
+      if (typeof window !== 'undefined') {
+        window.open(updateInfo.releaseUrl || 'https://github.com/Tanvirul-swe/vetrolog/releases', '_blank');
+      }
+      return;
+    }
+
+    if (!updateInfo.assetUrl) return;
 
     set({
       status: 'downloading',

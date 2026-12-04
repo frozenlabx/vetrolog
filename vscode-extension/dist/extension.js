@@ -43,11 +43,20 @@ var http = __toESM(require("http"));
 var path = __toESM(require("path"));
 var fs = __toESM(require("fs"));
 var os = __toESM(require("os"));
+var crypto = __toESM(require("crypto"));
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+var HELP_PROBE_TIMEOUT_MS = 3e3;
+var STDERR_TAIL_MAX = 2e3;
 var ServerManager = class {
   process = null;
+  stderrTail = "";
   outputChannel;
   currentPort = 8787;
+  sessionToken = crypto.randomBytes(16).toString("hex");
   isStarting = false;
+  lastError = null;
   onStatusChangeEmitter = new vscode.EventEmitter();
   onStatusChange = this.onStatusChangeEmitter.event;
   constructor() {
@@ -57,6 +66,23 @@ var ServerManager = class {
   }
   getPort() {
     return this.currentPort;
+  }
+  getToken() {
+    return this.sessionToken;
+  }
+  getLastError() {
+    return this.lastError;
+  }
+  showLogs() {
+    this.outputChannel.show(true);
+  }
+  /**
+   * Builds a failure message from a summary plus the last few stderr lines.
+   */
+  describeFailure(summary) {
+    const lines = this.stderrTail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3);
+    return lines.length ? `${summary}
+${lines.join("\n")}` : summary;
   }
   getBaseUrl() {
     return `http://localhost:${this.currentPort}`;
@@ -133,6 +159,42 @@ var ServerManager = class {
     return null;
   }
   /**
+   * Checks whether the target binary supports the --token flag.
+   * If an older installed version of VetroLog is detected, we gracefully
+   * omit the --token flag so the daemon starts without error.
+   */
+  async checkSupportsToken(binary) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let output = "";
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      let proc;
+      const timer = setTimeout(() => {
+        this.outputChannel.appendLine("[Daemon Warning] Timed out probing binary for --token support.");
+        proc?.kill();
+        finish(output.includes("-token"));
+      }, HELP_PROBE_TIMEOUT_MS);
+      try {
+        proc = (0, import_child_process.spawn)(binary, ["--help"]);
+        proc.stdout?.on("data", (d) => {
+          output += d.toString();
+        });
+        proc.stderr?.on("data", (d) => {
+          output += d.toString();
+        });
+        proc.on("close", () => finish(output.includes("-token")));
+        proc.on("error", () => finish(false));
+      } catch {
+        finish(false);
+      }
+    });
+  }
+  /**
    * Starts the VetroLog daemon in headless web server mode.
    */
   async startServer() {
@@ -141,52 +203,84 @@ var ServerManager = class {
     const alreadyRunning = await this.checkHealth(this.currentPort);
     if (alreadyRunning) {
       this.outputChannel.appendLine(`[Daemon] Existing VetroLog instance detected on port ${this.currentPort}`);
+      this.lastError = null;
       this.isStarting = false;
       this.notifyStatus(true);
       return true;
     }
     const binary = this.findBinary();
     if (!binary) {
-      this.outputChannel.appendLine("[Daemon Error] Could not find vetrolog executable binary.");
-      this.outputChannel.appendLine('Please install VetroLog or specify "vetrolog.customBinaryPath" in settings.');
+      this.lastError = 'Could not find vetrolog executable binary. Please install VetroLog or specify "vetrolog.customBinaryPath" in settings.';
+      this.outputChannel.appendLine(`[Daemon Error] ${this.lastError}`);
       this.isStarting = false;
-      this.notifyStatus(false, "Binary not found. Please install VetroLog.");
+      this.notifyStatus(false, this.lastError);
       return false;
     }
     this.outputChannel.appendLine(`[Daemon] Launching ${binary} on port ${this.currentPort}...`);
+    const supportsToken = await this.checkSupportsToken(binary);
+    if (!supportsToken) {
+      this.sessionToken = "";
+      this.outputChannel.appendLine("[Daemon Info] Installed VetroLog binary does not require session token. Running in standard mode.");
+    } else if (!this.sessionToken) {
+      this.sessionToken = crypto.randomBytes(16).toString("hex");
+    }
+    const args = ["--web", `--port=${this.currentPort}`, "--no-browser"];
+    if (this.sessionToken) {
+      args.push(`--token=${this.sessionToken}`);
+    }
+    this.stderrTail = "";
     try {
-      this.process = (0, import_child_process.spawn)(binary, ["--web", `--port=${this.currentPort}`, "--no-browser"], {
+      const proc = (0, import_child_process.spawn)(binary, args, {
         detached: false,
         env: {
           ...process.env
         }
       });
-      this.process.stdout?.on("data", (data) => {
+      this.process = proc;
+      proc.stdout?.on("data", (data) => {
         this.outputChannel.append(`[VetroLog] ${data.toString()}`);
       });
-      this.process.stderr?.on("data", (data) => {
-        this.outputChannel.append(`[VetroLog Error] ${data.toString()}`);
+      proc.stderr?.on("data", (data) => {
+        const text = data.toString();
+        this.outputChannel.append(`[VetroLog Error] ${text}`);
+        this.stderrTail = (this.stderrTail + text).slice(-STDERR_TAIL_MAX);
       });
-      this.process.on("close", (code) => {
-        this.outputChannel.appendLine(`[Daemon] Process exited with code ${code}`);
-        this.process = null;
-        this.notifyStatus(false);
+      proc.on("close", (code, signal) => {
+        this.outputChannel.appendLine(`[Daemon] Process exited with code ${code}${signal ? ` (signal ${signal})` : ""}`);
+        if (!signal && code !== 0) {
+          this.lastError = this.describeFailure(`Daemon exited with code ${code}.`);
+        }
+        if (this.process === proc) {
+          this.process = null;
+          this.notifyStatus(false);
+        }
       });
       const startTime = Date.now();
       while (Date.now() - startTime < 1e4) {
+        if (this.process !== proc) {
+          this.outputChannel.appendLine("[Daemon Error] Daemon process terminated unexpectedly before ready.");
+          if (!this.lastError) {
+            this.lastError = this.describeFailure("Daemon process exited before it was ready.");
+          }
+          this.isStarting = false;
+          return false;
+        }
         await new Promise((r) => setTimeout(r, 400));
         const ok = await this.checkHealth(this.currentPort);
         if (ok) {
+          this.lastError = null;
           this.outputChannel.appendLine(`[Daemon] Verified running at ${this.getBaseUrl()}`);
           this.isStarting = false;
           this.notifyStatus(true);
           return true;
         }
       }
+      this.lastError = this.describeFailure("Server health check timed out.");
       this.outputChannel.appendLine("[Daemon Warning] Server health check timed out.");
       this.isStarting = false;
       return false;
     } catch (err) {
+      this.lastError = err.message;
       this.outputChannel.appendLine(`[Daemon Error] Failed to spawn process: ${err.message}`);
       this.isStarting = false;
       this.notifyStatus(false, err.message);
@@ -291,6 +385,9 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
           case "openSettings":
             vscode2.commands.executeCommand("workbench.action.openSettings", "vetrolog");
             break;
+          case "showLogs":
+            this.serverManager.showLogs();
+            break;
           case "showInfo":
             vscode2.window.showInformationMessage(message.text);
             break;
@@ -349,7 +446,9 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
   async updateContent(subPath = "/") {
     const isRunning = await this.serverManager.checkHealth();
     const theme = this.getActiveTheme();
-    const serverUrl = `${this.serverManager.getBaseUrl()}${subPath}`;
+    const token = this.serverManager.getToken();
+    const separator = subPath.includes("?") ? "&" : "?";
+    const serverUrl = `${this.serverManager.getBaseUrl()}${subPath}${token ? `${separator}token=${token}` : ""}`;
     if (!isRunning) {
       this.panel.webview.html = this.getOfflineHtml();
     } else {
@@ -393,7 +492,7 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
       const msg = event.data;
       const iframe = document.querySelector('iframe');
       if (iframe && iframe.contentWindow) {
-        iframe.contentWindow.postMessage(msg, '*');
+        iframe.contentWindow.postMessage(msg, '${this.serverManager.getBaseUrl()}');
       }
     });
   </script>
@@ -402,6 +501,7 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
   }
   getOfflineHtml() {
     const port = this.serverManager.getPort();
+    const lastError = this.serverManager.getLastError();
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -437,6 +537,20 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
       line-height: 1.6;
       margin-bottom: 1.5rem;
     }
+    .error-box {
+      background-color: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      color: #F87171;
+      padding: 0.75rem 1rem;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      max-width: 520px;
+      margin-bottom: 1.25rem;
+      text-align: left;
+      font-family: var(--vscode-editor-font-family, monospace);
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
     .btn {
       background-color: var(--vscode-button-background, #0284C7);
       color: var(--vscode-button-foreground, #FFFFFF);
@@ -460,6 +574,8 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
     .actions {
       display: flex;
       gap: 0.75rem;
+      flex-wrap: wrap;
+      justify-content: center;
     }
   </style>
 </head>
@@ -470,9 +586,11 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
     The background database engine is not running on port <strong>${port}</strong>. 
     Click below to launch the local daemon or configure your custom binary path.
   </p>
+  ${lastError ? `<div class="error-box"><strong>Error:</strong> ${escapeHtml(lastError)}</div>` : ""}
   <div class="actions">
     <button class="btn" onclick="startServer()">Launch VetroLog Daemon</button>
     <button class="btn btn-secondary" onclick="openSettings()">Configure Settings</button>
+    <button class="btn btn-secondary" onclick="showLogs()">View Logs</button>
   </div>
 
   <script>
@@ -485,6 +603,9 @@ var VetroLogWebviewPanel = class _VetroLogWebviewPanel {
     }
     function openSettings() {
       vscode.postMessage({ command: 'openSettings' });
+    }
+    function showLogs() {
+      vscode.postMessage({ command: 'showLogs' });
     }
   </script>
 </body>
@@ -544,7 +665,8 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
         webviewPanel.webview.html = this.getOfflineHtml();
       } else {
         const encodedPath = encodeURIComponent(filePath);
-        const url = `${this.serverManager.getBaseUrl()}/?file=${encodedPath}`;
+        const token = this.serverManager.getToken();
+        const url = `${this.serverManager.getBaseUrl()}/?file=${encodedPath}${token ? `&token=${token}` : ""}`;
         webviewPanel.webview.html = this.getHtmlForWebview(url, theme, filePath);
       }
     };
@@ -570,6 +692,8 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
         await render();
       } else if (msg.command === "openSettings") {
         vscode3.commands.executeCommand("workbench.action.openSettings", "vetrolog");
+      } else if (msg.command === "showLogs") {
+        this.serverManager.showLogs();
       }
     });
     const dir = path2.dirname(filePath);
@@ -632,7 +756,7 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
       const msg = event.data;
       const iframe = document.querySelector('iframe');
       if (iframe && iframe.contentWindow) {
-        iframe.contentWindow.postMessage(msg, '*');
+        iframe.contentWindow.postMessage(msg, '${this.serverManager.getBaseUrl()}');
       }
     });
   </script>
@@ -641,6 +765,7 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
   }
   getOfflineHtml() {
     const port = this.serverManager.getPort();
+    const lastError = this.serverManager.getLastError();
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -676,6 +801,20 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
       line-height: 1.6;
       margin-bottom: 1.5rem;
     }
+    .error-box {
+      background-color: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      color: #F87171;
+      padding: 0.75rem 1rem;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      max-width: 520px;
+      margin-bottom: 1.25rem;
+      text-align: left;
+      font-family: var(--vscode-editor-font-family, monospace);
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
     .btn {
       background-color: var(--vscode-button-background, #0284C7);
       color: var(--vscode-button-foreground, #FFFFFF);
@@ -699,6 +838,8 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
     .actions {
       display: flex;
       gap: 0.75rem;
+      flex-wrap: wrap;
+      justify-content: center;
     }
   </style>
 </head>
@@ -709,9 +850,11 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
     The background database engine is not running on port <strong>${port}</strong>. 
     Click below to launch the local daemon to inspect this SQLite file.
   </p>
+  ${lastError ? `<div class="error-box"><strong>Error:</strong> ${escapeHtml(lastError)}</div>` : ""}
   <div class="actions">
     <button class="btn" onclick="startServer()">Launch VetroLog Daemon</button>
     <button class="btn btn-secondary" onclick="openSettings()">Configure Settings</button>
+    <button class="btn btn-secondary" onclick="showLogs()">View Logs</button>
   </div>
 
   <script>
@@ -724,6 +867,9 @@ var VetroLogCustomEditorProvider = class _VetroLogCustomEditorProvider {
     }
     function openSettings() {
       vscode.postMessage({ command: 'openSettings' });
+    }
+    function showLogs() {
+      vscode.postMessage({ command: 'showLogs' });
     }
   </script>
 </body>

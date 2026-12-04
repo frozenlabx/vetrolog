@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { ServerManager } from './serverManager';
+import { ServerManager, escapeHtml } from './serverManager';
 
 export class VetroLogWebviewPanel {
   public static currentPanel: VetroLogWebviewPanel | undefined;
@@ -88,6 +88,9 @@ export class VetroLogWebviewPanel {
             break;
           case 'openSettings':
             vscode.commands.executeCommand('workbench.action.openSettings', 'vetrolog');
+            break;
+          case 'showLogs':
+            this.serverManager.showLogs();
             break;
           case 'showInfo':
             vscode.window.showInformationMessage(message.text);
@@ -215,6 +218,7 @@ export class VetroLogWebviewPanel {
 
   private getOfflineHtml(): string {
     const port = this.serverManager.getPort();
+    const lastError = this.serverManager.getLastError();
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -250,6 +254,20 @@ export class VetroLogWebviewPanel {
       line-height: 1.6;
       margin-bottom: 1.5rem;
     }
+    .error-box {
+      background-color: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      color: #F87171;
+      padding: 0.75rem 1rem;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      max-width: 520px;
+      margin-bottom: 1.25rem;
+      text-align: left;
+      font-family: var(--vscode-editor-font-family, monospace);
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
     .btn {
       background-color: var(--vscode-button-background, #0284C7);
       color: var(--vscode-button-foreground, #FFFFFF);
@@ -273,6 +291,8 @@ export class VetroLogWebviewPanel {
     .actions {
       display: flex;
       gap: 0.75rem;
+      flex-wrap: wrap;
+      justify-content: center;
     }
   </style>
 </head>
@@ -283,9 +303,11 @@ export class VetroLogWebviewPanel {
     The background database engine is not running on port <strong>${port}</strong>. 
     Click below to launch the local daemon or configure your custom binary path.
   </p>
+  ${lastError ? `<div class="error-box"><strong>Error:</strong> ${escapeHtml(lastError)}</div>` : ''}
   <div class="actions">
     <button class="btn" onclick="startServer()">Launch VetroLog Daemon</button>
     <button class="btn btn-secondary" onclick="openSettings()">Configure Settings</button>
+    <button class="btn btn-secondary" onclick="showLogs()">View Logs</button>
   </div>
 
   <script>
@@ -298,6 +320,9 @@ export class VetroLogWebviewPanel {
     }
     function openSettings() {
       vscode.postMessage({ command: 'openSettings' });
+    }
+    function showLogs() {
+      vscode.postMessage({ command: 'showLogs' });
     }
   </script>
 </body>
