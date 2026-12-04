@@ -14,12 +14,31 @@ export interface ServerStatus {
   error?: string;
 }
 
+/**
+ * Escapes text for safe interpolation into webview HTML.
+ */
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** How long `vetrolog --help` may run before we give up probing it. */
+const HELP_PROBE_TIMEOUT_MS = 3000;
+/** Max characters of recent daemon stderr kept for error reporting. */
+const STDERR_TAIL_MAX = 2000;
+
 export class ServerManager {
   private process: ChildProcess | null = null;
+  private stderrTail = '';
   private outputChannel: vscode.OutputChannel;
   private currentPort = 8787;
   private sessionToken = crypto.randomBytes(16).toString('hex');
   private isStarting = false;
+  private lastError: string | null = null;
   private onStatusChangeEmitter = new vscode.EventEmitter<ServerStatus>();
   public readonly onStatusChange = this.onStatusChangeEmitter.event;
 
@@ -35,6 +54,26 @@ export class ServerManager {
 
   public getToken(): string {
     return this.sessionToken;
+  }
+
+  public getLastError(): string | null {
+    return this.lastError;
+  }
+
+  public showLogs() {
+    this.outputChannel.show(true);
+  }
+
+  /**
+   * Builds a failure message from a summary plus the last few stderr lines.
+   */
+  private describeFailure(summary: string): string {
+    const lines = this.stderrTail
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-3);
+    return lines.length ? `${summary}\n${lines.join('\n')}` : summary;
   }
 
   public getBaseUrl(): string {
@@ -126,6 +165,42 @@ export class ServerManager {
   }
 
   /**
+   * Checks whether the target binary supports the --token flag.
+   * If an older installed version of VetroLog is detected, we gracefully
+   * omit the --token flag so the daemon starts without error.
+   */
+  private async checkSupportsToken(binary: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let output = '';
+      const finish = (result: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+
+      let proc: ChildProcess | undefined;
+      // Guard against a binary that never exits on --help (e.g. opens a GUI).
+      const timer = setTimeout(() => {
+        this.outputChannel.appendLine('[Daemon Warning] Timed out probing binary for --token support.');
+        proc?.kill();
+        finish(output.includes('-token'));
+      }, HELP_PROBE_TIMEOUT_MS);
+
+      try {
+        proc = spawn(binary, ['--help']);
+        proc.stdout?.on('data', (d) => { output += d.toString(); });
+        proc.stderr?.on('data', (d) => { output += d.toString(); });
+        proc.on('close', () => finish(output.includes('-token')));
+        proc.on('error', () => finish(false));
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  /**
    * Starts the VetroLog daemon in headless web server mode.
    */
   public async startServer(): Promise<boolean> {
@@ -136,6 +211,7 @@ export class ServerManager {
     const alreadyRunning = await this.checkHealth(this.currentPort);
     if (alreadyRunning) {
       this.outputChannel.appendLine(`[Daemon] Existing VetroLog instance detected on port ${this.currentPort}`);
+      this.lastError = null;
       this.isStarting = false;
       this.notifyStatus(true);
       return true;
@@ -143,43 +219,79 @@ export class ServerManager {
 
     const binary = this.findBinary();
     if (!binary) {
-      this.outputChannel.appendLine('[Daemon Error] Could not find vetrolog executable binary.');
-      this.outputChannel.appendLine('Please install VetroLog or specify "vetrolog.customBinaryPath" in settings.');
+      this.lastError = 'Could not find vetrolog executable binary. Please install VetroLog or specify "vetrolog.customBinaryPath" in settings.';
+      this.outputChannel.appendLine(`[Daemon Error] ${this.lastError}`);
       this.isStarting = false;
-      this.notifyStatus(false, 'Binary not found. Please install VetroLog.');
+      this.notifyStatus(false, this.lastError);
       return false;
     }
 
     this.outputChannel.appendLine(`[Daemon] Launching ${binary} on port ${this.currentPort}...`);
 
+    const supportsToken = await this.checkSupportsToken(binary);
+    if (!supportsToken) {
+      this.sessionToken = '';
+      this.outputChannel.appendLine('[Daemon Info] Installed VetroLog binary does not require session token. Running in standard mode.');
+    } else if (!this.sessionToken) {
+      this.sessionToken = crypto.randomBytes(16).toString('hex');
+    }
+
+    const args = ['--web', `--port=${this.currentPort}`, '--no-browser'];
+    if (this.sessionToken) {
+      args.push(`--token=${this.sessionToken}`);
+    }
+
+    this.stderrTail = '';
+
     try {
-      this.process = spawn(binary, ['--web', `--port=${this.currentPort}`, `--token=${this.sessionToken}`, '--no-browser'], {
+      const proc = spawn(binary, args, {
         detached: false,
         env: {
           ...process.env,
         },
       });
+      this.process = proc;
 
-      this.process.stdout?.on('data', (data) => {
+      proc.stdout?.on('data', (data) => {
         this.outputChannel.append(`[VetroLog] ${data.toString()}`);
       });
 
-      this.process.stderr?.on('data', (data) => {
-        this.outputChannel.append(`[VetroLog Error] ${data.toString()}`);
+      // The Go daemon writes ordinary log lines to stderr too, so stderr is only
+      // buffered here and surfaced as an error if the process actually fails.
+      proc.stderr?.on('data', (data) => {
+        const text = data.toString();
+        this.outputChannel.append(`[VetroLog Error] ${text}`);
+        this.stderrTail = (this.stderrTail + text).slice(-STDERR_TAIL_MAX);
       });
 
-      this.process.on('close', (code) => {
-        this.outputChannel.appendLine(`[Daemon] Process exited with code ${code}`);
-        this.process = null;
-        this.notifyStatus(false);
+      proc.on('close', (code, signal) => {
+        this.outputChannel.appendLine(`[Daemon] Process exited with code ${code}${signal ? ` (signal ${signal})` : ''}`);
+        // Exits from stopServer() are signal-driven; anything else non-zero is a failure.
+        if (!signal && code !== 0) {
+          this.lastError = this.describeFailure(`Daemon exited with code ${code}.`);
+        }
+        // A restart may already have replaced this process; leave the new one alone.
+        if (this.process === proc) {
+          this.process = null;
+          this.notifyStatus(false);
+        }
       });
 
       // Poll until healthy (max 10 seconds)
       const startTime = Date.now();
       while (Date.now() - startTime < 10000) {
+        if (this.process !== proc) {
+          this.outputChannel.appendLine('[Daemon Error] Daemon process terminated unexpectedly before ready.');
+          if (!this.lastError) {
+            this.lastError = this.describeFailure('Daemon process exited before it was ready.');
+          }
+          this.isStarting = false;
+          return false;
+        }
         await new Promise((r) => setTimeout(r, 400));
         const ok = await this.checkHealth(this.currentPort);
         if (ok) {
+          this.lastError = null;
           this.outputChannel.appendLine(`[Daemon] Verified running at ${this.getBaseUrl()}`);
           this.isStarting = false;
           this.notifyStatus(true);
@@ -187,10 +299,12 @@ export class ServerManager {
         }
       }
 
+      this.lastError = this.describeFailure('Server health check timed out.');
       this.outputChannel.appendLine('[Daemon Warning] Server health check timed out.');
       this.isStarting = false;
       return false;
     } catch (err: any) {
+      this.lastError = err.message;
       this.outputChannel.appendLine(`[Daemon Error] Failed to spawn process: ${err.message}`);
       this.isStarting = false;
       this.notifyStatus(false, err.message);

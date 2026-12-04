@@ -2,7 +2,7 @@
   "name": "vetrolog",
   "displayName": "VetroLog: Mobile & Remote Database Studio",
   "description": "High-performance Database Inspector for Mobile (Flutter, React Native, Android) & Remote (PostgreSQL, MySQL, SQLite, MSSQL, Redis) with real-time WAL sync and interactive ER diagrams.",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "publisher": "vetrolog",
   "license": "MIT",
   "icon": "resources/icon.png",

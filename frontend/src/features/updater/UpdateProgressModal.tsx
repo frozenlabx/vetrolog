@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useUpdaterStore, CURRENT_APP_VERSION } from './useUpdaterStore';
+import { isWailsApp } from '@/services/apiBridge';
 
 export function UpdateProgressModal() {
   const isModalOpen = useUpdaterStore((s) => s.isModalOpen);
@@ -74,7 +75,9 @@ export function UpdateProgressModal() {
             <div>
               <h2 className="text-base font-semibold tracking-tight text-foreground flex items-center gap-2">
                 <span>
-                  {isReady
+                  {!isWailsApp()
+                    ? 'New Version Available'
+                    : isReady
                     ? 'Update Ready to Install'
                     : isDownloading
                     ? 'Downloading VetroLog Update'
@@ -113,8 +116,21 @@ export function UpdateProgressModal() {
 
         {/* Modal Body */}
         <div className="p-6 space-y-5 max-h-[65vh] overflow-y-auto">
-          {/* Live Progress Bar for Downloading / Extracting */}
-          {(isDownloading || isExtracting) && (
+          {/* Extension & Web Mode Informational Card */}
+          {!isWailsApp() && (
+            <div className="p-4 rounded-lg bg-primary/10 border border-primary/30 flex items-start gap-3">
+              <Sparkles className="size-4 text-primary shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs">
+                <p className="font-medium text-foreground">A new release is available</p>
+                <p className="text-muted-foreground text-[11px] leading-relaxed">
+                  You are currently using VetroLog in VS Code / Web mode. To update the VS Code extension, update it directly via the VS Code Extensions tab, or download the latest standalone desktop release from GitHub.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Live Progress Bar for Downloading / Extracting (Desktop Only) */}
+          {isWailsApp() && (isDownloading || isExtracting) && (
             <div className="space-y-2 p-4 rounded-lg bg-muted/40 border border-border/60">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-foreground flex items-center gap-1.5">
@@ -207,7 +223,25 @@ export function UpdateProgressModal() {
           </div>
 
           <div className="flex items-center gap-2">
-            {isError ? (
+            {!isWailsApp() ? (
+              <>
+                <Button variant="ghost" size="sm" onClick={closeModal} className="h-8 text-xs">
+                  Later
+                </Button>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={() => {
+                    window.open(updateInfo?.releaseUrl || 'https://github.com/Tanvirul-swe/vetrolog/releases', '_blank');
+                    closeModal();
+                  }}
+                  className="h-8 text-xs gap-1.5 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs"
+                >
+                  <ArrowRight className="size-3.5" />
+                  <span>View Release on GitHub</span>
+                </Button>
+              </>
+            ) : isError ? (
               <>
                 <Button variant="ghost" size="sm" onClick={closeModal} className="h-8 text-xs">
                   Dismiss
