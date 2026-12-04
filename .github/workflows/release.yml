@@ -189,6 +189,19 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      # The in-app updater refuses to install any asset that is not listed here.
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          rm -f checksums.txt
+          shopt -s nullglob
+          files=(*)
+          [ "${#files[@]}" -gt 0 ] || { echo "no release assets found"; exit 1; }
+          sha256sum -- "${files[@]}" > ../checksums.txt
+          mv ../checksums.txt checksums.txt
+          cat checksums.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

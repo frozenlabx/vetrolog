@@ -41,6 +41,13 @@ interface UpdaterStoreState {
   initEventListeners: () => () => void;
 }
 
+/** Wails rejects with a plain string; fetch/JS errors are Error objects. */
+function errorText(err: unknown, fallback: string): string {
+  if (typeof err === 'string' && err) return err;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
 export const CURRENT_APP_VERSION = 'v1.6.0';
 
 export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
@@ -113,9 +120,10 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       errorMessage: null,
     });
 
-    const success = await apiBridge.startDownloadUpdate(updateInfo.assetUrl, updateInfo.latestVersion);
-    if (!success) {
-      set({ status: 'error', errorMessage: 'Could not start background download' });
+    try {
+      await apiBridge.startDownloadUpdate(updateInfo.assetUrl, updateInfo.latestVersion);
+    } catch (err) {
+      set({ status: 'error', errorMessage: errorText(err, 'Could not start the update download.') });
     }
   },
 
@@ -124,7 +132,11 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     if (!updateInfo) return;
 
     set({ status: 'applying', isCountdownActive: false });
-    await apiBridge.applyUpdateAndRestart(updateInfo.latestVersion);
+    try {
+      await apiBridge.applyUpdateAndRestart(updateInfo.latestVersion);
+    } catch (err) {
+      set({ status: 'error', errorMessage: errorText(err, 'Could not apply the update.') });
+    }
   },
 
   postpone: () => {
