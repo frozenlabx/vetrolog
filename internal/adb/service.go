@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"vetrolog/internal/db/types"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -648,7 +650,10 @@ func (s *Service) ExecuteQuery(deviceID, packageName, remotePath, sqlQuery strin
 	start := time.Now()
 	trimmed := strings.TrimSpace(sqlQuery)
 	upper := strings.ToUpper(trimmed)
-	isSelect := strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "PRAGMA") || strings.HasPrefix(upper, "EXPLAIN")
+	isSelect := strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "PRAGMA") || strings.HasPrefix(upper, "EXPLAIN") ||
+		// WITH … SELECT returns rows: running it through Exec would show nothing
+		// and needlessly push the database back to the device.
+		types.ClassifyStatement(trimmed).Kind == types.StmtRead
 
 	if isSelect {
 		queryToRun := sqlQuery
@@ -1031,6 +1036,10 @@ func (s *Service) ExplainQuery(deviceID, packageName, remotePath, sqlQuery strin
 	}
 
 	start := time.Now()
+	if info := types.ClassifyStatement(sqlQuery); !info.Explainable() {
+		refused := types.ExplainRefusedResult(info)
+		return &QueryPlanResult{Success: false, Error: refused.Error}, nil
+	}
 	explainSQL := fmt.Sprintf("EXPLAIN QUERY PLAN %s", strings.TrimRight(strings.TrimSpace(sqlQuery), ";"))
 	rows, err := db.Query(explainSQL)
 	elapsed := float64(time.Since(start).Microseconds()) / 1000.0
@@ -1137,18 +1146,25 @@ func (s *Service) SimulateQuery(deviceID, packageName, remotePath, sqlQuery stri
 	}
 
 	start := time.Now()
-	trimmed := strings.TrimSpace(sqlQuery)
-	upper := strings.ToUpper(trimmed)
+	info := types.ClassifyStatement(sqlQuery)
 
-	isMutation := strings.HasPrefix(upper, "UPDATE") ||
-		strings.HasPrefix(upper, "DELETE") ||
-		strings.HasPrefix(upper, "INSERT") ||
-		strings.HasPrefix(upper, "DROP") ||
-		strings.HasPrefix(upper, "ALTER")
+	// The local copy is what later gets pushed back to the device, so nothing
+	// may persist in it. SQLite DDL is transactional: reads, DML and DDL run in
+	// a transaction that is rolled back; anything else is refused.
+	if info.Kind == types.StmtUnknown {
+		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+		r := types.UnsafeSimulationResult(sqlQuery, info, types.UnsafeSimulationReason(info, "SQLite"), elapsed)
+		return &SimulationResult{Query: r.Query, IsMutation: r.IsMutation, DurationMs: r.DurationMs, Success: false, Error: r.Error}, nil
+	}
 
-	if !isMutation {
-		// Read-only query simulation
-		rows, err := db.Query(sqlQuery)
+	if info.Kind == types.StmtRead {
+		tx, err := db.Begin()
+		if err != nil {
+			return nil, fmt.Errorf("failed to open sandbox transaction: %v", err)
+		}
+		defer tx.Rollback()
+
+		rows, err := tx.Query(sqlQuery)
 		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 		if err != nil {
 			return &SimulationResult{
@@ -1176,9 +1192,9 @@ func (s *Service) SimulateQuery(deviceID, packageName, remotePath, sqlQuery stri
 
 	// For UPDATE or DELETE, attempt to capture preview of affected rows before executing
 	var previewRows []map[string]interface{}
-	if strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") {
-		tableName := extractTableNameFromMutation(trimmed)
-		whereClause := extractWhereClause(trimmed)
+	if info.Verb == "UPDATE" || info.Verb == "DELETE" {
+		tableName := extractTableNameFromMutation(info.Body)
+		whereClause := extractWhereClause(info.Body)
 		if tableName != "" {
 			previewSQL := fmt.Sprintf("SELECT * FROM \"%s\"", tableName)
 			if whereClause != "" {

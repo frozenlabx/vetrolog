@@ -496,7 +496,9 @@ func (e *Engine) ExecuteQuery(ctx context.Context, query string, maxRows int) (*
 	isSelect := strings.HasPrefix(strings.ToUpper(trimmed), "SELECT") ||
 		strings.HasPrefix(strings.ToUpper(trimmed), "SHOW") ||
 		strings.HasPrefix(strings.ToUpper(trimmed), "DESCRIBE") ||
-		strings.HasPrefix(strings.ToUpper(trimmed), "EXPLAIN")
+		strings.HasPrefix(strings.ToUpper(trimmed), "EXPLAIN") ||
+		// WITH … SELECT and VALUES/TABLE return rows and must not be routed through Exec.
+		types.ClassifyStatement(trimmed).Kind == types.StmtRead
 
 	if !isSelect {
 		res, err := e.dbInstance.ExecContext(ctx, query)
@@ -709,6 +711,11 @@ func (e *Engine) ExplainQuery(ctx context.Context, query string) (*types.QueryPl
 	}
 
 	start := time.Now()
+	// Only plain reads and DML are explained: EXPLAIN ANALYZE (or a crafted
+	// "ANALYZE …" input) would execute the statement.
+	if info := types.ClassifyStatement(query); !info.Explainable() {
+		return types.ExplainRefusedResult(info), nil
+	}
 	explainSQL := fmt.Sprintf("EXPLAIN %s", query)
 
 	rows, err := e.dbInstance.QueryContext(ctx, explainSQL)
@@ -749,18 +756,25 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 	}
 
 	start := time.Now()
-	trimmed := strings.TrimSpace(query)
-	upper := strings.ToUpper(trimmed)
+	info := types.ClassifyStatement(query)
 
-	isMutation := strings.HasPrefix(upper, "UPDATE") ||
-		strings.HasPrefix(upper, "DELETE") ||
-		strings.HasPrefix(upper, "INSERT") ||
-		strings.HasPrefix(upper, "DROP") ||
-		strings.HasPrefix(upper, "ALTER")
+	// MySQL commits DDL (and many other statements) implicitly, so wrapping them
+	// in a transaction does not make them reversible. Only reads and DML are safe.
+	if info.Kind != types.StmtRead && info.Kind != types.StmtDML {
+		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+		return types.UnsafeSimulationResult(query, info, types.UnsafeSimulationReason(info, "MySQL"), elapsed), nil
+	}
 
-	if !isMutation {
-		// Read-only query simulation
-		rows, err := e.dbInstance.QueryContext(ctx, query)
+	if info.Kind == types.StmtRead {
+		// Read-only query simulation inside a READ ONLY transaction, so stored
+		// functions invoked by the query cannot write either.
+		tx, err := e.dbInstance.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, fmt.Errorf("failed to open read-only sandbox transaction: %w", err)
+		}
+		defer tx.Rollback()
+
+		rows, err := tx.QueryContext(ctx, query)
 		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 		if err != nil {
 			return &types.SimulationResult{
@@ -791,9 +805,9 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 
 	// For UPDATE or DELETE, attempt to capture preview of affected rows before executing
 	var previewRows []map[string]interface{}
-	if strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") {
-		tableName := types.ExtractTableNameFromMutation(trimmed)
-		whereClause := types.ExtractWhereClause(trimmed)
+	if info.Verb == "UPDATE" || info.Verb == "DELETE" {
+		tableName := types.ExtractTableNameFromMutation(info.Body)
+		whereClause := types.ExtractWhereClause(info.Body)
 		if tableName != "" {
 			previewSQL := fmt.Sprintf("SELECT * FROM `%s`", tableName)
 			if whereClause != "" {

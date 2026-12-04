@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"vetrolog/internal/db/types"
 )
@@ -781,6 +782,9 @@ func (e *Engine) ExplainQuery(ctx context.Context, query string) (*types.QueryPl
 	}
 
 	start := time.Now()
+	if info := types.ClassifyStatement(query); !info.Explainable() {
+		return types.ExplainRefusedResult(info), nil
+	}
 	explainSQL := fmt.Sprintf("EXPLAIN (COSTS, BUFFERS, VERBOSE, FORMAT TEXT) %s", query)
 
 	rows, err := e.pool.Query(ctx, explainSQL)
@@ -814,18 +818,25 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 	}
 
 	start := time.Now()
-	trimmed := strings.TrimSpace(query)
-	upper := strings.ToUpper(trimmed)
+	info := types.ClassifyStatement(query)
 
-	isMutation := strings.HasPrefix(upper, "UPDATE") ||
-		strings.HasPrefix(upper, "DELETE") ||
-		strings.HasPrefix(upper, "INSERT") ||
-		strings.HasPrefix(upper, "DROP") ||
-		strings.HasPrefix(upper, "ALTER")
+	// Postgres DDL is transactional, so reads, DML and DDL can all run inside a
+	// transaction that is rolled back. Anything else (multiple statements,
+	// COMMIT, CALL, DO, GRANT, …) could escape the rollback and is refused.
+	if info.Kind == types.StmtUnknown {
+		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+		return types.UnsafeSimulationResult(query, info, types.UnsafeSimulationReason(info, "PostgreSQL"), elapsed), nil
+	}
 
-	if !isMutation {
-		// Read-only query simulation
-		rows, err := e.pool.Query(ctx, query)
+	if info.Kind == types.StmtRead {
+		// Read-only transaction: also blocks writes from volatile functions (nextval, …).
+		tx, err := e.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("failed to open read-only sandbox transaction: %w", err)
+		}
+		defer tx.Rollback(ctx)
+
+		rows, err := tx.Query(ctx, query)
 		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 		if err != nil {
 			return &types.SimulationResult{
@@ -856,9 +867,9 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 
 	// For UPDATE or DELETE, attempt to capture preview of affected rows before executing
 	var previewRows []map[string]interface{}
-	if strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") {
-		tableName := types.ExtractTableNameFromMutation(trimmed)
-		whereClause := types.ExtractWhereClause(trimmed)
+	if info.Verb == "UPDATE" || info.Verb == "DELETE" {
+		tableName := types.ExtractTableNameFromMutation(info.Body)
+		whereClause := types.ExtractWhereClause(info.Body)
 		if tableName != "" {
 			schema := e.config.Schema
 			if schema == "" {
