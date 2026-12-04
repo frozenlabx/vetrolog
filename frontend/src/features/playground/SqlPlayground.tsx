@@ -36,6 +36,8 @@ import { DataExporterModal } from './components/DataExporterModal';
 import { DryRunModal } from './components/DryRunModal';
 import { AiSettingsDialog } from './components/AiSettingsDialog';
 import { usePlaygroundStore, PlaygroundTab } from '@/stores/usePlaygroundStore';
+import { useConnectionManagerStore } from '@/stores/useConnectionManagerStore';
+import { resolveEditTarget } from './editTarget';
 import { useDatabaseStore } from '@/stores/useDatabaseStore';
 
 // Feature flags: Visual Plan and Index Advisor temporarily hidden per user request
@@ -51,6 +53,8 @@ export function SqlPlayground() {
   const simulation = usePlaygroundStore((s) => s.simulation);
   const loadExtendedSchema = usePlaygroundStore((s) => s.loadExtendedSchema);
   const updateResultCell = usePlaygroundStore((s) => s.updateResultCell);
+  const extendedSchema = usePlaygroundStore((s) => s.extendedSchema);
+  const workspaceMode = useConnectionManagerStore((s) => s.workspaceMode);
   const setQuery = usePlaygroundStore((s) => s.setQuery);
 
   const tabs = usePlaygroundStore((s) => s.tabs);
@@ -133,6 +137,8 @@ export function SqlPlayground() {
   const [editingCell, setEditingCell] = useState<{ rowIndex: number; colName: string } | null>(null);
   const [editValue, setEditValue] = useState<string>('');
   const [justEditedCell, setJustEditedCell] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   // Global Keyboard Shortcuts (⌘T, ⌘W, Ctrl+Tab, ⌘1-9)
   useEffect(() => {
@@ -262,37 +268,83 @@ export function SqlPlayground() {
     return displayRows.slice(startIdx, startIdx + pageSize);
   }, [displayRows, currentPage, pageSize]);
 
-  // Determine Primary Key column
-  const pkCol = colNames.find(
-    (c) => c.toLowerCase() === 'id' || c.toLowerCase().endsWith('_id') || c.toLowerCase() === 'key'
-  ) || colNames[0];
+  // Inline edits write to the device, so they are allowed only where each
+  // result row maps to exactly one table row by its real primary key.
+  const editTarget = useMemo(() => {
+    if (workspaceMode === 'remote') {
+      return { editable: false as const, reason: 'Inline editing is available for device databases only.' };
+    }
+    if (!extendedSchema) {
+      return { editable: false as const, reason: 'Loading the schema…' };
+    }
+    return resolveEditTarget(currentResult?.query, colNames, extendedSchema);
+  }, [workspaceMode, extendedSchema, currentResult?.query, colNames]);
+
+  const keyResultCols = useMemo(
+    () => new Set(editTarget.editable ? editTarget.keyColumns.map((k) => k.result) : []),
+    [editTarget]
+  );
+  const isCellEditable = (col: string) => editTarget.editable && col in editTarget.columnMap;
+
+  // Clear a stale error when a new result arrives.
+  useEffect(() => {
+    setEditError(null);
+    setEditingCell(null);
+  }, [currentResult]);
 
   const handleCellClick = (globalRowIndex: number, colName: string, currentVal: unknown) => {
+    if (!isCellEditable(colName)) return;
+    setEditError(null);
     setEditingCell({ rowIndex: globalRowIndex, colName });
     setEditValue(currentVal === null || currentVal === undefined ? '' : String(currentVal));
   };
 
   const handleCellSave = async () => {
-    if (!editingCell || !displayRows) return;
+    // Enter and the blur that follows both call this; save once.
+    if (!editingCell || savingRef.current) return;
     const { rowIndex, colName } = editingCell;
     const row = displayRows[rowIndex];
-    if (!row || !pkCol) return;
+    if (!row || !editTarget.editable || !(colName in editTarget.columnMap)) {
+      setEditingCell(null);
+      return;
+    }
 
-    const pkVal = row[pkCol];
-    const targetTable = selectedTable || 'users';
-
-    let typedVal: any = editValue;
+    let typedVal: unknown = editValue;
     if (editValue.toLowerCase() === 'null') typedVal = null;
     else if (!isNaN(Number(editValue)) && editValue.trim() !== '') typedVal = Number(editValue);
     else if (editValue.toLowerCase() === 'true') typedVal = 1;
     else if (editValue.toLowerCase() === 'false') typedVal = 0;
 
-    const ok = await updateResultCell(targetTable, pkCol, pkVal, colName, typedVal);
-    if (ok) {
+    if (typedVal === row[colName]) {
+      setEditingCell(null);
+      return;
+    }
+
+    const key: Record<string, unknown> = {};
+    const resultKey: Record<string, unknown> = {};
+    for (const k of editTarget.keyColumns) {
+      key[k.table] = row[k.result];
+      resultKey[k.result] = row[k.result];
+    }
+
+    savingRef.current = true;
+    try {
+      await updateResultCell({
+        table: editTarget.table,
+        key,
+        resultKey,
+        column: editTarget.columnMap[colName],
+        resultColumn: colName,
+        value: typedVal,
+      });
       setJustEditedCell(`${rowIndex}_${colName}`);
       setTimeout(() => setJustEditedCell(null), 1500);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : String(e));
+    } finally {
+      savingRef.current = false;
+      setEditingCell(null);
     }
-    setEditingCell(null);
   };
 
   const handleSort = (col: string) => {
@@ -524,6 +576,29 @@ export function SqlPlayground() {
                   </div>
                 </div>
 
+                {/* Inline edit failure */}
+                {editError && (
+                  <div
+                    role="alert"
+                    className="p-3 bg-destructive/10 border-b border-destructive/20 text-red-400 text-xs flex items-start justify-between gap-2 font-mono shrink-0"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="size-4 shrink-0 mt-px" />
+                      <span>
+                        <span className="font-semibold">Change not saved to the device.</span> {editError}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditError(null)}
+                      className="text-muted-foreground hover:text-foreground"
+                      aria-label="Dismiss"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </div>
+                )}
+
                 {/* Error Banner */}
                 {currentResult.error && (
                   <div className="p-3 bg-destructive/10 border-b border-destructive/20 text-red-400 text-xs flex items-center gap-2 font-mono shrink-0">
@@ -550,7 +625,7 @@ export function SqlPlayground() {
                             >
                               <div className="flex items-center gap-1.5">
                                 <span>{col}</span>
-                                {col === pkCol && (
+                                {keyResultCols.has(col) && (
                                   <Badge
                                     variant="outline"
                                     className="text-[8px] font-sans px-1 py-0 text-amber-400 border-amber-500/30"
@@ -585,6 +660,8 @@ export function SqlPlayground() {
                                     editingCell?.rowIndex === globalRowIdx && editingCell?.colName === col;
                                   const isJustEdited = justEditedCell === cellKey;
 
+                                  const editable = isCellEditable(col);
+
                                   return (
                                     <td
                                       key={col}
@@ -592,7 +669,13 @@ export function SqlPlayground() {
                                       className={`px-3 py-1.5 border-r border-border/20 max-w-xs truncate transition-colors ${
                                         isJustEdited ? 'bg-emerald-500/20' : ''
                                       }`}
-                                      title="Double click to edit cell"
+                                      title={
+                                        editable
+                                          ? 'Double click to edit cell'
+                                          : editTarget.editable
+                                            ? 'This column is not a table column and cannot be edited'
+                                            : `Read-only: ${editTarget.reason}`
+                                      }
                                     >
                                       {isEditing ? (
                                         <div className="flex items-center gap-1">
@@ -620,13 +703,16 @@ export function SqlPlayground() {
                                       ) : (
                                         <div className="flex items-center justify-between group/cell">
                                           <CellRenderer value={row[col]} />
-                                          <button
-                                            type="button"
-                                            onClick={() => handleCellClick(globalRowIdx, col, row[col])}
-                                            className="opacity-0 group-hover/cell:opacity-100 p-0.5 text-muted-foreground hover:text-foreground transition-opacity"
-                                          >
-                                            <Edit2 className="size-2.5" />
-                                          </button>
+                                          {editable && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleCellClick(globalRowIdx, col, row[col])}
+                                              className="opacity-0 group-hover/cell:opacity-100 p-0.5 text-muted-foreground hover:text-foreground transition-opacity"
+                                              aria-label={`Edit ${col}`}
+                                            >
+                                              <Edit2 className="size-2.5" />
+                                            </button>
+                                          )}
                                         </div>
                                       )}
                                     </td>

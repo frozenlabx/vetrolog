@@ -371,3 +371,58 @@ func mapsEqualBytes(a, b map[string][]byte) bool {
 	}
 	return true
 }
+
+func TestRowEditMustMatchExactlyOneRow(t *testing.T) {
+	svc, sandbox, _ := newWriteTestService(t)
+	installRollbackDB(t, sandbox)
+	db := openTestDB(t, filepath.Join(sandbox, testRemote))
+	mustExec(t, db, "INSERT INTO items (name) VALUES ('two')") // ids 2 and 4 share a name
+	_ = db.Close()
+	before := snapshotDevice(t, sandbox)
+
+	cases := []struct {
+		name    string
+		run     func() error
+		wantErr string
+	}{
+		{"update non-unique key", func() error {
+			return svc.UpdateRow(testDevice, testPkg, testRemote, "items",
+				map[string]interface{}{"name": "two"}, map[string]interface{}{"name": "X"})
+		}, "matched 2 rows"},
+		{"delete non-unique key", func() error {
+			return svc.DeleteRow(testDevice, testPkg, testRemote, "items", map[string]interface{}{"name": "two"})
+		}, "matched 2 rows"},
+		{"update missing row", func() error {
+			return svc.UpdateRow(testDevice, testPkg, testRemote, "items",
+				map[string]interface{}{"id": 99}, map[string]interface{}{"name": "X"})
+		}, "no row matched"},
+		{"update without key", func() error {
+			return svc.UpdateRow(testDevice, testPkg, testRemote, "items",
+				map[string]interface{}{}, map[string]interface{}{"name": "X"})
+		}, "no primary key"},
+		{"delete without key", func() error {
+			return svc.DeleteRow(testDevice, testPkg, testRemote, "items", map[string]interface{}{})
+		}, "no primary key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.run()
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.wantErr)
+			}
+			if after := snapshotDevice(t, sandbox); !mapsEqualBytes(before, after) {
+				t.Fatal("device changed after a refused row edit")
+			}
+		})
+	}
+
+	// A key that names one row still works after the refusals.
+	if err := svc.UpdateRow(testDevice, testPkg, testRemote, "items",
+		map[string]interface{}{"id": 4}, map[string]interface{}{"name": "four"}); err != nil {
+		t.Fatalf("UpdateRow by primary key: %v", err)
+	}
+	want := map[int]string{1: "one", 2: "two", 3: "three", 4: "four"}
+	if got := deviceRows(t, sandbox); !mapsEqual(got, want) {
+		t.Fatalf("device rows = %v, want %v", got, want)
+	}
+}

@@ -107,14 +107,43 @@ interface PlaygroundState {
   formatSql: () => void;
   runExplain: (overrideSql?: string) => Promise<void>;
   runDryRun: (overrideSql?: string) => Promise<void>;
-  applyIndex: (indexSql: string) => Promise<boolean>;
-  updateResultCell: (
-    tableName: string,
-    pkField: string,
-    pkValue: unknown,
-    colName: string,
-    newVal: unknown
-  ) => Promise<boolean>;
+  /** Creates the index on the device database. Throws with the reason on failure. */
+  applyIndex: (indexSql: string) => Promise<void>;
+  /** Writes one cell of a query result back to its device table. Throws with the reason on failure. */
+  updateResultCell: (edit: ResultCellEdit) => Promise<void>;
+}
+
+export interface ResultCellEdit {
+  /** Table the result rows come from. */
+  table: string;
+  /** Primary key of the edited row, by table column name. */
+  key: Record<string, unknown>;
+  /** The same key by result column name, used to patch the displayed rows. */
+  resultKey: Record<string, unknown>;
+  /** Table column and result column being edited. */
+  column: string;
+  resultColumn: string;
+  value: unknown;
+}
+
+/**
+ * The selected device database, for writes. Throws if the playground is on a
+ * remote connection (these writes go only to device databases) or nothing is
+ * selected.
+ */
+function currentDeviceTarget(): { deviceId: string; packageName: string; remotePath: string } {
+  if (useConnectionManagerStore.getState().workspaceMode === 'remote') {
+    throw new Error('Inline editing is only available for device databases. Use an UPDATE statement instead.');
+  }
+  const deviceId = useAdbStore.getState().selectedDeviceId;
+  const packageName = useAdbStore.getState().selectedPackageName;
+  const selectedDbId = useDatabaseStore.getState().selectedDatabaseId;
+  const currentDb = useDatabaseStore.getState().databases.find((d) => d.id === selectedDbId);
+  const remotePath = currentDb?.path || useAdbStore.getState().selectedDbRemotePath;
+  if (!deviceId || !packageName || !remotePath) {
+    throw new Error('No device database is selected.');
+  }
+  return { deviceId, packageName, remotePath };
 }
 
 const DEFAULT_AI_CONFIG: AIConfig = {
@@ -853,82 +882,41 @@ export const usePlaygroundStore = create<PlaygroundState>((set, get) => ({
   },
 
   applyIndex: async (indexSql: string) => {
-    const deviceId = useAdbStore.getState().selectedDeviceId;
-    const packageName = useAdbStore.getState().selectedPackageName;
-    const selectedDbId = useDatabaseStore.getState().selectedDatabaseId;
-    const databases = useDatabaseStore.getState().databases;
-
-    const currentDb = databases.find((d) => d.id === selectedDbId);
-    const remotePath = currentDb?.path || useAdbStore.getState().selectedDbRemotePath;
-
-    if (!deviceId || !packageName || !remotePath) return false;
-
-    try {
-      const ok = await apiBridge.createIndex(deviceId, packageName, remotePath, indexSql);
-      if (ok) {
-        await get().loadExtendedSchema();
-        await get().runExplain();
-      }
-      return ok;
-    } catch (e) {
-      console.error('Failed to apply index:', e);
-      return false;
+    const { deviceId, packageName, remotePath } = currentDeviceTarget();
+    if (!(await apiBridge.createIndex(deviceId, packageName, remotePath, indexSql))) {
+      throw new Error('The index was not created.');
     }
+    await get().loadExtendedSchema();
+    await get().runExplain();
   },
 
-  updateResultCell: async (tableName, pkField, pkValue, colName, newVal) => {
-    const deviceId = useAdbStore.getState().selectedDeviceId;
-    const packageName = useAdbStore.getState().selectedPackageName;
-    const selectedDbId = useDatabaseStore.getState().selectedDatabaseId;
-    const databases = useDatabaseStore.getState().databases;
-
-    const currentDb = databases.find((d) => d.id === selectedDbId);
-    const remotePath = currentDb?.path || useAdbStore.getState().selectedDbRemotePath;
-
-    if (!deviceId || !packageName || !remotePath) return false;
-
-    try {
-      const success = await apiBridge.updateRow(
-        deviceId,
-        packageName,
-        remotePath,
-        tableName,
-        { [pkField]: pkValue },
-        { [colName]: newVal }
-      );
-
-      if (success) {
-        const targetTabId = get().activeTabId;
-        const currentResult = useDatabaseStore.getState().latestQueryResult;
-        if (currentResult && currentResult.rows) {
-          const updatedRows = currentResult.rows.map((r) =>
-            r[pkField] === pkValue ? { ...r, [colName]: newVal } : r
-          );
-          useDatabaseStore.getState().setLatestQueryResult({
-            ...currentResult,
-            rows: updatedRows,
-          });
-        }
-
-        // Also update tab's local result state
-        set((state) => ({
-          tabs: state.tabs.map((t) => {
-            if (t.id === targetTabId && t.result && t.result.rows) {
-              const updatedRows = t.result.rows.map((r) =>
-                r[pkField] === pkValue ? { ...r, [colName]: newVal } : r
-              );
-              return {
-                ...t,
-                result: { ...t.result, rows: updatedRows },
-              };
-            }
-            return t;
-          }),
-        }));
-      }
-      return success;
-    } catch {
-      return false;
+  updateResultCell: async ({ table, key, resultKey, column, resultColumn, value }) => {
+    const targetTabId = get().activeTabId;
+    const tab = get().tabs.find((t) => t.id === targetTabId);
+    const { deviceId, packageName, remotePath } = currentDeviceTarget();
+    if (tab?.result?.databaseId && tab.result.databaseId !== useDatabaseStore.getState().selectedDatabaseId) {
+      throw new Error('This result came from a different database. Run the query again before editing.');
     }
+
+    if (!(await apiBridge.updateRow(deviceId, packageName, remotePath, table, key, { [column]: value }))) {
+      throw new Error('The change was not saved to the device.');
+    }
+
+    const matches = (r: Record<string, unknown>) =>
+      Object.entries(resultKey).every(([c, v]) => r[c] === v);
+    const patch = (rows: Record<string, unknown>[]) =>
+      rows.map((r) => (matches(r) ? { ...r, [resultColumn]: value } : r));
+
+    const latest = useDatabaseStore.getState().latestQueryResult;
+    if (latest && latest.rows) {
+      useDatabaseStore.getState().setLatestQueryResult({ ...latest, rows: patch(latest.rows) });
+    }
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        t.id === targetTabId && t.result && t.result.rows
+          ? { ...t, result: { ...t.result, rows: patch(t.result.rows) } }
+          : t
+      ),
+    }));
   },
 }));

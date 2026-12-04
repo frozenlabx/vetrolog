@@ -929,10 +929,16 @@ func (s *Service) UpdateRow(deviceID, packageName, remotePath, tableName string,
 		args = append(args, v)
 	}
 
+	if len(setClauses) == 0 {
+		return fmt.Errorf("no column values given to update")
+	}
+	if len(whereClauses) == 0 {
+		return fmt.Errorf("no primary key given: refusing to update without a row key")
+	}
+
 	query := fmt.Sprintf("UPDATE \"%s\" SET %s WHERE %s", escapeSqliteIdentifier(tableName), strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
 	return s.applyWrite(deviceID, packageName, remotePath, func(ctx context.Context, conn *sql.Conn) error {
-		_, err := conn.ExecContext(ctx, query, args...)
-		return err
+		return execSingleRow(ctx, conn, query, args...)
 	})
 }
 
@@ -945,11 +951,44 @@ func (s *Service) DeleteRow(deviceID, packageName, remotePath, tableName string,
 		args = append(args, v)
 	}
 
+	if len(whereClauses) == 0 {
+		return fmt.Errorf("no primary key given: refusing to delete without a row key")
+	}
+
 	query := fmt.Sprintf("DELETE FROM \"%s\" WHERE %s", escapeSqliteIdentifier(tableName), strings.Join(whereClauses, " AND "))
 	return s.applyWrite(deviceID, packageName, remotePath, func(ctx context.Context, conn *sql.Conn) error {
-		_, err := conn.ExecContext(ctx, query, args...)
-		return err
+		return execSingleRow(ctx, conn, query, args...)
 	})
+}
+
+// execSingleRow runs a row-level UPDATE or DELETE in a transaction and commits
+// only if it changed exactly one row. A key that matches nothing (the row was
+// changed on the device) or several rows (the "key" is not unique) is refused
+// and rolled back, so a grid edit can never touch rows the user did not see.
+func execSingleRow(ctx context.Context, conn *sql.Conn, query string, args ...interface{}) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	switch {
+	case n == 0:
+		_ = tx.Rollback()
+		return fmt.Errorf("no row matched the key; it may have been changed or deleted on the device. Refresh and try again")
+	case n > 1:
+		_ = tx.Rollback()
+		return fmt.Errorf("the key matched %d rows, not one; nothing was changed. Edit rows only through a table's primary key", n)
+	}
+	return tx.Commit()
 }
 
 func (s *Service) getLocalCachePath(deviceID, packageName, fileName string) string {
