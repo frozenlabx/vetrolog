@@ -306,12 +306,12 @@ func (e *Engine) GetTableData(ctx context.Context, req types.TableDataRequest) (
 	}
 
 	var query strings.Builder
-	query.WriteString(fmt.Sprintf(`SELECT * FROM "%s"`, req.Table))
+	query.WriteString(fmt.Sprintf(`SELECT * FROM "%s"`, escapeSqliteIdentifier(req.Table)))
 
 	if req.Filter != "" {
 		var filters []string
 		for _, col := range schemaInfo.Columns {
-			filters = append(filters, fmt.Sprintf(`CAST("%s" AS TEXT) LIKE '%%%s%%'`, col.Name, escapeSql(req.Filter)))
+			filters = append(filters, fmt.Sprintf(`CAST("%s" AS TEXT) LIKE '%%%s%%'`, escapeSqliteIdentifier(col.Name), escapeSql(req.Filter)))
 		}
 		if len(filters) > 0 {
 			query.WriteString(" WHERE " + strings.Join(filters, " OR "))
@@ -319,13 +319,25 @@ func (e *Engine) GetTableData(ctx context.Context, req types.TableDataRequest) (
 	}
 
 	if req.SortColumn != "" {
-		sortDir := "ASC"
-		if strings.ToUpper(req.SortDirection) == "DESC" {
-			sortDir = "DESC"
+		// Whitelist SortColumn against table columns
+		validCol := false
+		for _, c := range schemaInfo.Columns {
+			if c.Name == req.SortColumn {
+				validCol = true
+				break
+			}
 		}
-		query.WriteString(fmt.Sprintf(` ORDER BY "%s" %s`, req.SortColumn, sortDir))
+		if validCol {
+			sortDir := "ASC"
+			if strings.ToUpper(req.SortDirection) == "DESC" {
+				sortDir = "DESC"
+			}
+			query.WriteString(fmt.Sprintf(` ORDER BY "%s" %s`, escapeSqliteIdentifier(req.SortColumn), sortDir))
+		} else if len(schemaInfo.PrimaryKeys) > 0 {
+			query.WriteString(fmt.Sprintf(` ORDER BY "%s" ASC`, escapeSqliteIdentifier(schemaInfo.PrimaryKeys[0])))
+		}
 	} else if len(schemaInfo.PrimaryKeys) > 0 {
-		query.WriteString(fmt.Sprintf(` ORDER BY "%s" ASC`, schemaInfo.PrimaryKeys[0]))
+		query.WriteString(fmt.Sprintf(` ORDER BY "%s" ASC`, escapeSqliteIdentifier(schemaInfo.PrimaryKeys[0])))
 	}
 
 	query.WriteString(fmt.Sprintf(` LIMIT %d OFFSET %d;`, limit, offset))
@@ -389,7 +401,9 @@ func (e *Engine) ExecuteQuery(ctx context.Context, query string, maxRows int) (*
 
 	isSelect := strings.HasPrefix(strings.ToUpper(trimmed), "SELECT") ||
 		strings.HasPrefix(strings.ToUpper(trimmed), "PRAGMA") ||
-		strings.HasPrefix(strings.ToUpper(trimmed), "EXPLAIN")
+		strings.HasPrefix(strings.ToUpper(trimmed), "EXPLAIN") ||
+		// WITH … SELECT and VALUES return rows and must not be routed through Exec.
+		types.ClassifyStatement(trimmed).Kind == types.StmtRead
 
 	if !isSelect {
 		res, err := e.dbInstance.ExecContext(ctx, query)
@@ -502,17 +516,17 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			var args []interface{}
 
 			for col, val := range ch.NewValues {
-				setClauses = append(setClauses, fmt.Sprintf(`"%s" = ?`, col))
+				setClauses = append(setClauses, fmt.Sprintf(`"%s" = ?`, escapeSqliteIdentifier(col)))
 				args = append(args, val)
 			}
 
 			var whereClauses []string
 			for pkCol, pkVal := range ch.PrimaryKey {
-				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = ?`, pkCol))
+				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = ?`, escapeSqliteIdentifier(pkCol)))
 				args = append(args, pkVal)
 			}
 
-			sqlStr := fmt.Sprintf(`UPDATE "%s" SET %s WHERE %s;`, ch.Table, strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
+			sqlStr := fmt.Sprintf(`UPDATE "%s" SET %s WHERE %s;`, escapeSqliteIdentifier(ch.Table), strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
 			generatedSQL.WriteString(sqlStr + "\n")
 
 			res, err := tx.ExecContext(ctx, sqlStr, args...)
@@ -533,12 +547,12 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			var args []interface{}
 
 			for col, val := range ch.NewValues {
-				cols = append(cols, fmt.Sprintf(`"%s"`, col))
+				cols = append(cols, fmt.Sprintf(`"%s"`, escapeSqliteIdentifier(col)))
 				placeholders = append(placeholders, "?")
 				args = append(args, val)
 			}
 
-			sqlStr := fmt.Sprintf(`INSERT INTO "%s" (%s) VALUES (%s);`, ch.Table, strings.Join(cols, ", "), strings.Join(placeholders, ", "))
+			sqlStr := fmt.Sprintf(`INSERT INTO "%s" (%s) VALUES (%s);`, escapeSqliteIdentifier(ch.Table), strings.Join(cols, ", "), strings.Join(placeholders, ", "))
 			generatedSQL.WriteString(sqlStr + "\n")
 
 			res, err := tx.ExecContext(ctx, sqlStr, args...)
@@ -558,11 +572,11 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			var args []interface{}
 
 			for pkCol, pkVal := range ch.PrimaryKey {
-				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = ?`, pkCol))
+				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = ?`, escapeSqliteIdentifier(pkCol)))
 				args = append(args, pkVal)
 			}
 
-			sqlStr := fmt.Sprintf(`DELETE FROM "%s" WHERE %s;`, ch.Table, strings.Join(whereClauses, " AND "))
+			sqlStr := fmt.Sprintf(`DELETE FROM "%s" WHERE %s;`, escapeSqliteIdentifier(ch.Table), strings.Join(whereClauses, " AND "))
 			generatedSQL.WriteString(sqlStr + "\n")
 
 			res, err := tx.ExecContext(ctx, sqlStr, args...)
@@ -597,6 +611,9 @@ func (e *Engine) ExplainQuery(ctx context.Context, query string) (*types.QueryPl
 	}
 
 	start := time.Now()
+	if info := types.ClassifyStatement(query); !info.Explainable() {
+		return types.ExplainRefusedResult(info), nil
+	}
 	explainSQL := fmt.Sprintf("EXPLAIN QUERY PLAN %s", query)
 
 	rows, err := e.dbInstance.QueryContext(ctx, explainSQL)
@@ -634,18 +651,24 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 	}
 
 	start := time.Now()
-	trimmed := strings.TrimSpace(query)
-	upper := strings.ToUpper(trimmed)
+	info := types.ClassifyStatement(query)
 
-	isMutation := strings.HasPrefix(upper, "UPDATE") ||
-		strings.HasPrefix(upper, "DELETE") ||
-		strings.HasPrefix(upper, "INSERT") ||
-		strings.HasPrefix(upper, "DROP") ||
-		strings.HasPrefix(upper, "ALTER")
+	// SQLite DDL is transactional, so reads, DML and DDL all run inside a
+	// transaction that is rolled back. Anything else (multiple statements,
+	// COMMIT, ATTACH, VACUUM, PRAGMA x = y, …) could escape it and is refused.
+	if info.Kind == types.StmtUnknown {
+		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+		return types.UnsafeSimulationResult(query, info, types.UnsafeSimulationReason(info, "SQLite"), elapsed), nil
+	}
 
-	if !isMutation {
-		// Read-only query simulation
-		rows, err := e.dbInstance.QueryContext(ctx, query)
+	if info.Kind == types.StmtRead {
+		tx, err := e.dbInstance.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open sandbox transaction: %w", err)
+		}
+		defer tx.Rollback()
+
+		rows, err := tx.QueryContext(ctx, query)
 		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 		if err != nil {
 			return &types.SimulationResult{
@@ -676,9 +699,9 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 
 	// For UPDATE or DELETE, attempt to capture preview of affected rows before executing
 	var previewRows []map[string]interface{}
-	if strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") {
-		tableName := types.ExtractTableNameFromMutation(trimmed)
-		whereClause := types.ExtractWhereClause(trimmed)
+	if info.Verb == "UPDATE" || info.Verb == "DELETE" {
+		tableName := types.ExtractTableNameFromMutation(info.Body)
+		whereClause := types.ExtractWhereClause(info.Body)
 		if tableName != "" {
 			previewSQL := fmt.Sprintf(`SELECT * FROM "%s"`, tableName)
 			if whereClause != "" {
@@ -759,4 +782,8 @@ func scanRows(rows *sql.Rows, colTypes []*sql.ColumnType) ([]map[string]interfac
 
 func escapeSql(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
+}
+
+func escapeSqliteIdentifier(id string) string {
+	return strings.ReplaceAll(id, "\"", "\"\"")
 }

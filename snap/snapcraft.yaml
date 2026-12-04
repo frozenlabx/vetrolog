@@ -1,7 +1,7 @@
 name: vetrolog
 title: VetroLog
 base: core22
-version: '1.4.0'
+version: '1.6.0'
 summary: Real-time desktop SQLite database inspector for mobile developers
 description: |
   **VetroLog** is a high-performance desktop SQLite database inspector purpose-built for mobile engineers building applications with **Flutter, Android (Room), and React Native**.
@@ -44,7 +44,7 @@ apps:
 parts:
   vetrolog:
     plugin: dump
-    source: https://github.com/Tanvirul-swe/vetrolog/releases/download/v1.4.0/VetroLog-Linux-x64.tar.gz
+    source: https://github.com/Tanvirul-swe/vetrolog/releases/download/v1.6.0/VetroLog-Linux-x64.tar.gz
     organize:
       vetrolog: bin/vetrolog
   metadata:

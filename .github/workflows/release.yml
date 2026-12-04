@@ -29,10 +29,12 @@ jobs:
             os: ubuntu-22.04
             wails_platform: linux/amd64
             artifact_name: VetroLog-Linux-x64
+    env:
+      BUILD_LDFLAGS: "-X vetrolog/internal/auth.DefaultClientID=${{ secrets.VETROLOG_GOOGLE_CLIENT_ID }} -X vetrolog/internal/auth.DefaultClientSecret=${{ secrets.VETROLOG_GOOGLE_CLIENT_SECRET }} -X vetrolog/internal/telemetry.DefaultMeasurementID=${{ secrets.VETROLOG_GA_MEASUREMENT_ID }} -X vetrolog/internal/telemetry.DefaultAPISecret=${{ secrets.VETROLOG_GA_API_SECRET }}"
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -41,7 +43,7 @@ jobs:
           cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 20
           cache: 'npm'
@@ -67,7 +69,7 @@ jobs:
       - name: Build macOS Universal App
         if: runner.os == 'macOS'
         run: |
-          wails build -platform ${{ matrix.platform.wails_platform }} -clean
+          wails build -platform ${{ matrix.platform.wails_platform }} -clean -ldflags "$BUILD_LDFLAGS"
           # Create zip archive of the .app
           cd build/bin
           ditto -c -k --sequesterRsrc --keepParent VetroLog.app VetroLog-macOS-Universal.zip
@@ -90,7 +92,8 @@ jobs:
       - name: Build Windows Executable & NSIS Installer
         if: runner.os == 'Windows'
         run: |
-          wails build -platform ${{ matrix.platform.wails_platform }} -clean -nsis
+          choco install nsis -y
+          wails build -platform ${{ matrix.platform.wails_platform }} -clean -nsis -ldflags "$env:BUILD_LDFLAGS"
           cd build/bin
           Compress-Archive -Path vetrolog.exe -DestinationPath VetroLog-Windows-x64-Portable.zip
 
@@ -98,7 +101,7 @@ jobs:
       - name: Build Linux Binary & Debian Package
         if: runner.os == 'Linux'
         run: |
-          wails build -platform ${{ matrix.platform.wails_platform }} -clean
+          wails build -platform ${{ matrix.platform.wails_platform }} -clean -ldflags "$BUILD_LDFLAGS"
           cd build/bin
           tar -czvf VetroLog-Linux-x64.tar.gz vetrolog
           
@@ -136,7 +139,7 @@ jobs:
 
       # Upload Artifacts for Release
       - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform.artifact_name }}
           path: |
@@ -146,17 +149,42 @@ jobs:
             build/bin/*.deb
             build/bin/*-installer.exe
 
+  build-vscode:
+    name: Build VS Code Extension
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Install & Package Extension
+        working-directory: vscode-extension
+        run: |
+          npm install
+          npm run build
+          npx @vscode/vsce package --no-dependencies
+
+      - name: Upload VS Code Extension Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: VetroLog-VSCode-Extension
+          path: vscode-extension/*.vsix
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-vscode]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -176,10 +204,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download macOS build artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: VetroLog-macOS-Universal
           path: macos-artifact

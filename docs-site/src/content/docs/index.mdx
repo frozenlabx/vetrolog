@@ -23,17 +23,39 @@ hero:
 
 import { Card, CardGrid, LinkButton, Badge, Tabs, TabItem } from '@astrojs/starlight/components';
 
-## 📥 Download VetroLog for Your Platform
+## Download VetroLog for Your Platform
 
 Choose the pre-compiled installer for your operating system. Free, open-source, and updated with every release.
 
 <Tabs>
+  <TabItem label="VS Code Extension" icon="puzzle">
+    <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin: 1.25rem 0 1rem 0;">
+      <LinkButton href="https://marketplace.visualstudio.com/items?itemName=vetrolog.vetrolog" variant="primary" icon="external">
+        Install from VS Code Marketplace
+      </LinkButton>
+      <LinkButton href="vscode:extension/vetrolog.vetrolog" variant="secondary" icon="puzzle">
+        Open Directly in VS Code
+      </LinkButton>
+      <LinkButton href="/deployment-and-modes/vscode-extension/" variant="minimal" icon="right-arrow">
+        Extension Guide & Docs
+      </LinkButton>
+    </div>
+    
+    <div style="display: flex; gap: 0.5rem; margin-bottom: 0.75rem;">
+      <Badge text="Official Marketplace" variant="tip" />
+      <Badge text="Zero External Config" variant="note" />
+      <Badge text="macOS · Windows · Linux" variant="default" />
+    </div>
+
+    Inspect mobile SQLite over ADB, remote databases (PostgreSQL, MySQL, MariaDB, SQLite, MSSQL, Redis), and double-click workspace `.db` files directly inside Visual Studio Code.
+  </TabItem>
+
   <TabItem label="macOS" icon="apple">
     <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin: 1.25rem 0 1rem 0;">
-      <LinkButton href="https://github.com/Tanvirul-swe/releases/latest/download/VetroLog-macOS-Universal.dmg" variant="primary" icon="download">
+      <LinkButton href="https://github.com/Tanvirul-swe/vetrolog/releases/latest/download/VetroLog-macOS-Universal.dmg" variant="primary" icon="download">
         Download DMG Installer (.dmg)
       </LinkButton>
-      <LinkButton href="https://github.com/Tanvirul-swe/releases/latest/download/VetroLog-macOS-Universal.zip" variant="secondary" icon="document">
+      <LinkButton href="https://github.com/Tanvirul-swe/vetrolog/releases/latest/download/VetroLog-macOS-Universal.zip" variant="secondary" icon="document">
         Download .zip Archive
       </LinkButton>
     </div>
@@ -51,11 +73,11 @@ Choose the pre-compiled installer for your operating system. Free, open-source, 
 
   <TabItem label="Windows" icon="windows">
     <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin: 1.25rem 0 1rem 0;">
-      <LinkButton href="https://github.com/Tanvirul-swe/releases/latest/download/VetroLog-amd64-installer.exe" variant="primary" icon="download">
-        Download Windows Setup (.exe)
-      </LinkButton>
-      <LinkButton href="https://github.com/Tanvirul-swe/releases/latest/download/VetroLog-Windows-x64-Portable.zip" variant="secondary" icon="document">
+      <LinkButton href="https://github.com/Tanvirul-swe/vetrolog/releases/latest/download/VetroLog-Windows-x64-Portable.zip" variant="primary" icon="download">
         Download Portable (.zip)
+      </LinkButton>
+      <LinkButton href="https://github.com/Tanvirul-swe/vetrolog/releases/latest" variant="secondary" icon="external">
+        All Releases & Assets
       </LinkButton>
     </div>
 
@@ -64,15 +86,17 @@ Choose the pre-compiled installer for your operating system. Free, open-source, 
       <Badge text="x86_64" variant="note" />
     </div>
 
-    Includes automated NSIS setup wizard with desktop shortcuts, Start Menu integration, and clean uninstaller support.
+    Zero-install portable package. Extract and run `vetrolog.exe` directly. Also installable via **`winget install Hifzio.VetroLog`** and **Scoop**.
+
+    👉 *See the **[Windows Installation Guide](/getting-started/installation/#-windows)** for package managers & setup details.*
   </TabItem>
 
   <TabItem label="Linux" icon="linux">
     <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin: 1.25rem 0 1rem 0;">
-      <LinkButton href="https://github.com/Tanvirul-swe/releases/latest/download/VetroLog-Linux-amd64.deb" variant="primary" icon="download">
+      <LinkButton href="https://github.com/Tanvirul-swe/vetrolog/releases/latest/download/VetroLog-Linux-amd64.deb" variant="primary" icon="download">
         Download Debian / Ubuntu (.deb)
       </LinkButton>
-      <LinkButton href="https://github.com/Tanvirul-swe/releases/latest/download/VetroLog-Linux-x64.tar.gz" variant="secondary" icon="document">
+      <LinkButton href="https://github.com/Tanvirul-swe/vetrolog/releases/latest/download/VetroLog-Linux-x64.tar.gz" variant="secondary" icon="document">
         Download Tarball (.tar.gz)
       </LinkButton>
     </div>
@@ -83,7 +107,9 @@ Choose the pre-compiled installer for your operating system. Free, open-source, 
       <Badge text="amd64" variant="default" />
     </div>
 
-    GTK3 + WebKit2GTK desktop build. Install with `sudo dpkg -i VetroLog-Linux-amd64.deb` or extract the standalone tarball.
+    GTK3 + WebKit2GTK desktop build. Install with `sudo dpkg -i VetroLog-Linux-amd64.deb` or extract the standalone tarball. Also available via Snap and AUR.
+
+    👉 *See the **[Linux Installation Guide](/getting-started/installation/#-linux)** for Snap (`snap install vetrolog`) and AUR (`yay -S vetrolog-bin`).*
   </TabItem>
 </Tabs>
 
@@ -92,6 +118,9 @@ Choose the pre-compiled installer for your operating system. Free, open-source, 
 ## ⚡ Why Mobile Developers Choose VetroLog
 
 <CardGrid stagger>
+  <Card title="Official VS Code Extension" icon="puzzle">
+    Inspect mobile SQLite databases, remote database engines (Postgres, MySQL, MariaDB, MSSQL, Redis), and double-click workspace `.db` files directly inside your editor.
+  </Card>
   <Card title="Zero SDK Boilerplate" icon="rocket">
     No SDK installation or network listeners required. VetroLog securely accesses app databases directly via Android Debug Bridge (`run-as`).
   </Card>

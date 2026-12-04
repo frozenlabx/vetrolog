@@ -270,7 +270,7 @@ func (e *Engine) GetTableSchema(ctx context.Context, dbName string, _ string, ta
 	}
 
 	// 2. Indexes
-	idxQuery := fmt.Sprintf("SHOW INDEX FROM `%s`.`%s`;", dbName, table)
+	idxQuery := fmt.Sprintf("SHOW INDEX FROM `%s`.`%s`;", escapeMysqlIdentifier(dbName), escapeMysqlIdentifier(table))
 	idxRows, err := e.dbInstance.QueryContext(ctx, idxQuery)
 	var indexes []types.IndexInfo
 	if err == nil {
@@ -349,7 +349,7 @@ func (e *Engine) GetTableSchema(ctx context.Context, dbName string, _ string, ta
 		countCtx, countCancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer countCancel()
 
-		countQuery := fmt.Sprintf("SELECT COUNT(*) FROM `%s`.`%s`;", dbName, table)
+		countQuery := fmt.Sprintf("SELECT COUNT(*) FROM `%s`.`%s`;", escapeMysqlIdentifier(dbName), escapeMysqlIdentifier(table))
 		if err := e.dbInstance.QueryRowContext(countCtx, countQuery).Scan(&rowCount); err != nil {
 			if estimatedCount >= 0 {
 				rowCount = estimatedCount
@@ -399,12 +399,12 @@ func (e *Engine) GetTableData(ctx context.Context, req types.TableDataRequest) (
 	}
 
 	var query strings.Builder
-	query.WriteString(fmt.Sprintf("SELECT * FROM `%s`.`%s`", dbName, req.Table))
+	query.WriteString(fmt.Sprintf("SELECT * FROM `%s`.`%s`", escapeMysqlIdentifier(dbName), escapeMysqlIdentifier(req.Table)))
 
 	if req.Filter != "" {
 		var filters []string
 		for _, col := range schemaInfo.Columns {
-			filters = append(filters, fmt.Sprintf("`%s` LIKE '%%%s%%'", col.Name, escapeMySql(req.Filter)))
+			filters = append(filters, fmt.Sprintf("`%s` LIKE '%%%s%%'", escapeMysqlIdentifier(col.Name), escapeMySql(req.Filter)))
 		}
 		if len(filters) > 0 {
 			query.WriteString(" WHERE " + strings.Join(filters, " OR "))
@@ -412,13 +412,25 @@ func (e *Engine) GetTableData(ctx context.Context, req types.TableDataRequest) (
 	}
 
 	if req.SortColumn != "" {
-		sortDir := "ASC"
-		if strings.ToUpper(req.SortDirection) == "DESC" {
-			sortDir = "DESC"
+		// Whitelist SortColumn against table columns
+		validCol := false
+		for _, c := range schemaInfo.Columns {
+			if c.Name == req.SortColumn {
+				validCol = true
+				break
+			}
 		}
-		query.WriteString(fmt.Sprintf(" ORDER BY `%s` %s", req.SortColumn, sortDir))
+		if validCol {
+			sortDir := "ASC"
+			if strings.ToUpper(req.SortDirection) == "DESC" {
+				sortDir = "DESC"
+			}
+			query.WriteString(fmt.Sprintf(" ORDER BY `%s` %s", escapeMysqlIdentifier(req.SortColumn), sortDir))
+		} else if len(schemaInfo.PrimaryKeys) > 0 {
+			query.WriteString(fmt.Sprintf(" ORDER BY `%s` ASC", escapeMysqlIdentifier(schemaInfo.PrimaryKeys[0])))
+		}
 	} else if len(schemaInfo.PrimaryKeys) > 0 {
-		query.WriteString(fmt.Sprintf(" ORDER BY `%s` ASC", schemaInfo.PrimaryKeys[0]))
+		query.WriteString(fmt.Sprintf(" ORDER BY `%s` ASC", escapeMysqlIdentifier(schemaInfo.PrimaryKeys[0])))
 	}
 
 	query.WriteString(fmt.Sprintf(" LIMIT %d OFFSET %d;", limit, offset))
@@ -484,7 +496,9 @@ func (e *Engine) ExecuteQuery(ctx context.Context, query string, maxRows int) (*
 	isSelect := strings.HasPrefix(strings.ToUpper(trimmed), "SELECT") ||
 		strings.HasPrefix(strings.ToUpper(trimmed), "SHOW") ||
 		strings.HasPrefix(strings.ToUpper(trimmed), "DESCRIBE") ||
-		strings.HasPrefix(strings.ToUpper(trimmed), "EXPLAIN")
+		strings.HasPrefix(strings.ToUpper(trimmed), "EXPLAIN") ||
+		// WITH … SELECT and VALUES/TABLE return rows and must not be routed through Exec.
+		types.ClassifyStatement(trimmed).Kind == types.StmtRead
 
 	if !isSelect {
 		res, err := e.dbInstance.ExecContext(ctx, query)
@@ -602,17 +616,17 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			var args []interface{}
 
 			for col, val := range ch.NewValues {
-				setClauses = append(setClauses, fmt.Sprintf("`%s` = ?", col))
+				setClauses = append(setClauses, fmt.Sprintf("`%s` = ?", escapeMysqlIdentifier(col)))
 				args = append(args, val)
 			}
 
 			var whereClauses []string
 			for pkCol, pkVal := range ch.PrimaryKey {
-				whereClauses = append(whereClauses, fmt.Sprintf("`%s` = ?", pkCol))
+				whereClauses = append(whereClauses, fmt.Sprintf("`%s` = ?", escapeMysqlIdentifier(pkCol)))
 				args = append(args, pkVal)
 			}
 
-			sqlStr := fmt.Sprintf("UPDATE `%s`.`%s` SET %s WHERE %s;", dbName, ch.Table, strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
+			sqlStr := fmt.Sprintf("UPDATE `%s`.`%s` SET %s WHERE %s;", escapeMysqlIdentifier(dbName), escapeMysqlIdentifier(ch.Table), strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
 			generatedSQL.WriteString(sqlStr + "\n")
 
 			res, err := tx.ExecContext(ctx, sqlStr, args...)
@@ -633,12 +647,12 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			var args []interface{}
 
 			for col, val := range ch.NewValues {
-				cols = append(cols, fmt.Sprintf("`%s`", col))
+				cols = append(cols, fmt.Sprintf("`%s`", escapeMysqlIdentifier(col)))
 				placeholders = append(placeholders, "?")
 				args = append(args, val)
 			}
 
-			sqlStr := fmt.Sprintf("INSERT INTO `%s`.`%s` (%s) VALUES (%s);", dbName, ch.Table, strings.Join(cols, ", "), strings.Join(placeholders, ", "))
+			sqlStr := fmt.Sprintf("INSERT INTO `%s`.`%s` (%s) VALUES (%s);", escapeMysqlIdentifier(dbName), escapeMysqlIdentifier(ch.Table), strings.Join(cols, ", "), strings.Join(placeholders, ", "))
 			generatedSQL.WriteString(sqlStr + "\n")
 
 			res, err := tx.ExecContext(ctx, sqlStr, args...)
@@ -658,11 +672,11 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			var args []interface{}
 
 			for pkCol, pkVal := range ch.PrimaryKey {
-				whereClauses = append(whereClauses, fmt.Sprintf("`%s` = ?", pkCol))
+				whereClauses = append(whereClauses, fmt.Sprintf("`%s` = ?", escapeMysqlIdentifier(pkCol)))
 				args = append(args, pkVal)
 			}
 
-			sqlStr := fmt.Sprintf("DELETE FROM `%s`.`%s` WHERE %s;", dbName, ch.Table, strings.Join(whereClauses, " AND "))
+			sqlStr := fmt.Sprintf("DELETE FROM `%s`.`%s` WHERE %s;", escapeMysqlIdentifier(dbName), escapeMysqlIdentifier(ch.Table), strings.Join(whereClauses, " AND "))
 			generatedSQL.WriteString(sqlStr + "\n")
 
 			res, err := tx.ExecContext(ctx, sqlStr, args...)
@@ -697,6 +711,11 @@ func (e *Engine) ExplainQuery(ctx context.Context, query string) (*types.QueryPl
 	}
 
 	start := time.Now()
+	// Only plain reads and DML are explained: EXPLAIN ANALYZE (or a crafted
+	// "ANALYZE …" input) would execute the statement.
+	if info := types.ClassifyStatement(query); !info.Explainable() {
+		return types.ExplainRefusedResult(info), nil
+	}
 	explainSQL := fmt.Sprintf("EXPLAIN %s", query)
 
 	rows, err := e.dbInstance.QueryContext(ctx, explainSQL)
@@ -737,18 +756,25 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 	}
 
 	start := time.Now()
-	trimmed := strings.TrimSpace(query)
-	upper := strings.ToUpper(trimmed)
+	info := types.ClassifyStatement(query)
 
-	isMutation := strings.HasPrefix(upper, "UPDATE") ||
-		strings.HasPrefix(upper, "DELETE") ||
-		strings.HasPrefix(upper, "INSERT") ||
-		strings.HasPrefix(upper, "DROP") ||
-		strings.HasPrefix(upper, "ALTER")
+	// MySQL commits DDL (and many other statements) implicitly, so wrapping them
+	// in a transaction does not make them reversible. Only reads and DML are safe.
+	if info.Kind != types.StmtRead && info.Kind != types.StmtDML {
+		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+		return types.UnsafeSimulationResult(query, info, types.UnsafeSimulationReason(info, "MySQL"), elapsed), nil
+	}
 
-	if !isMutation {
-		// Read-only query simulation
-		rows, err := e.dbInstance.QueryContext(ctx, query)
+	if info.Kind == types.StmtRead {
+		// Read-only query simulation inside a READ ONLY transaction, so stored
+		// functions invoked by the query cannot write either.
+		tx, err := e.dbInstance.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, fmt.Errorf("failed to open read-only sandbox transaction: %w", err)
+		}
+		defer tx.Rollback()
+
+		rows, err := tx.QueryContext(ctx, query)
 		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 		if err != nil {
 			return &types.SimulationResult{
@@ -779,9 +805,9 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 
 	// For UPDATE or DELETE, attempt to capture preview of affected rows before executing
 	var previewRows []map[string]interface{}
-	if strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") {
-		tableName := types.ExtractTableNameFromMutation(trimmed)
-		whereClause := types.ExtractWhereClause(trimmed)
+	if info.Verb == "UPDATE" || info.Verb == "DELETE" {
+		tableName := types.ExtractTableNameFromMutation(info.Body)
+		whereClause := types.ExtractWhereClause(info.Body)
 		if tableName != "" {
 			previewSQL := fmt.Sprintf("SELECT * FROM `%s`", tableName)
 			if whereClause != "" {
@@ -864,4 +890,8 @@ func escapeMySql(s string) string {
 	s = strings.ReplaceAll(s, "\\", "\\\\")
 	s = strings.ReplaceAll(s, "'", "\\'")
 	return s
+}
+
+func escapeMysqlIdentifier(id string) string {
+	return strings.ReplaceAll(id, "`", "``")
 }

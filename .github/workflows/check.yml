@@ -18,10 +18,10 @@ jobs:
         working-directory: frontend
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -49,8 +49,38 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
 
+      - name: Ensure Frontend Dist Exists for Go Embed
+        run: mkdir -p frontend/dist && touch frontend/dist/index.html
+
       - name: Run Go Vet
         run: go vet ./...
 
       - name: Run Go Unit Tests with Race Detector
         run: go test -v -race -count=1 ./...
+
+  vscode-extension:
+    name: VS Code Extension Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode-extension
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Install Extension Dependencies
+        run: npm install
+
+      - name: Typecheck Extension
+        run: npx tsc --noEmit
+
+      - name: Build Extension Bundle
+        run: npm run build
+
+      - name: Validate Extension Package
+        run: npx @vscode/vsce package --no-dependencies

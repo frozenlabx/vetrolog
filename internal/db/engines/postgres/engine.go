@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"vetrolog/internal/db/types"
 )
@@ -412,7 +413,7 @@ func (e *Engine) GetTableSchema(ctx context.Context, _ string, schema string, ta
 		countCtx, countCancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer countCancel()
 
-		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM "%s"."%s"`, schema, table)
+		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM "%s"."%s"`, escapePostgresIdentifier(schema), escapePostgresIdentifier(table))
 		if err := e.pool.QueryRow(countCtx, countQuery).Scan(&rowCount); err != nil {
 			if estimatedCount >= 0 {
 				rowCount = estimatedCount
@@ -464,13 +465,13 @@ func (e *Engine) GetTableData(ctx context.Context, req types.TableDataRequest) (
 
 	// Build query
 	var query strings.Builder
-	query.WriteString(fmt.Sprintf(`SELECT * FROM "%s"."%s"`, schema, req.Table))
+	query.WriteString(fmt.Sprintf(`SELECT * FROM "%s"."%s"`, escapePostgresIdentifier(schema), escapePostgresIdentifier(req.Table)))
 
 	if req.Filter != "" {
 		// Generic ILIKE search across text columns
 		var filters []string
 		for _, col := range schemaInfo.Columns {
-			filters = append(filters, fmt.Sprintf(`CAST("%s" AS text) ILIKE '%%%s%%'`, col.Name, escapeSql(req.Filter)))
+			filters = append(filters, fmt.Sprintf(`CAST("%s" AS text) ILIKE '%%%s%%'`, escapePostgresIdentifier(col.Name), escapeSql(req.Filter)))
 		}
 		if len(filters) > 0 {
 			query.WriteString(" WHERE " + strings.Join(filters, " OR "))
@@ -478,13 +479,25 @@ func (e *Engine) GetTableData(ctx context.Context, req types.TableDataRequest) (
 	}
 
 	if req.SortColumn != "" {
-		sortDir := "ASC"
-		if strings.ToUpper(req.SortDirection) == "DESC" {
-			sortDir = "DESC"
+		// Whitelist SortColumn against table columns to prevent identifier injection
+		validCol := false
+		for _, c := range schemaInfo.Columns {
+			if c.Name == req.SortColumn {
+				validCol = true
+				break
+			}
 		}
-		query.WriteString(fmt.Sprintf(` ORDER BY "%s" %s`, req.SortColumn, sortDir))
+		if validCol {
+			sortDir := "ASC"
+			if strings.ToUpper(req.SortDirection) == "DESC" {
+				sortDir = "DESC"
+			}
+			query.WriteString(fmt.Sprintf(` ORDER BY "%s" %s`, escapePostgresIdentifier(req.SortColumn), sortDir))
+		} else if len(schemaInfo.PrimaryKeys) > 0 {
+			query.WriteString(fmt.Sprintf(` ORDER BY "%s" ASC`, escapePostgresIdentifier(schemaInfo.PrimaryKeys[0])))
+		}
 	} else if len(schemaInfo.PrimaryKeys) > 0 {
-		query.WriteString(fmt.Sprintf(` ORDER BY "%s" ASC`, schemaInfo.PrimaryKeys[0]))
+		query.WriteString(fmt.Sprintf(` ORDER BY "%s" ASC`, escapePostgresIdentifier(schemaInfo.PrimaryKeys[0])))
 	}
 
 	query.WriteString(fmt.Sprintf(` LIMIT %d OFFSET %d;`, limit, offset))
@@ -671,19 +684,19 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			argIdx := 1
 
 			for col, val := range ch.NewValues {
-				setClauses = append(setClauses, fmt.Sprintf(`"%s" = $%d`, col, argIdx))
+				setClauses = append(setClauses, fmt.Sprintf(`"%s" = $%d`, escapePostgresIdentifier(col), argIdx))
 				args = append(args, val)
 				argIdx++
 			}
 
 			var whereClauses []string
 			for pkCol, pkVal := range ch.PrimaryKey {
-				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = $%d`, pkCol, argIdx))
+				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = $%d`, escapePostgresIdentifier(pkCol), argIdx))
 				args = append(args, pkVal)
 				argIdx++
 			}
 
-			sql := fmt.Sprintf(`UPDATE "%s"."%s" SET %s WHERE %s;`, schema, ch.Table, strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
+			sql := fmt.Sprintf(`UPDATE "%s"."%s" SET %s WHERE %s;`, escapePostgresIdentifier(schema), escapePostgresIdentifier(ch.Table), strings.Join(setClauses, ", "), strings.Join(whereClauses, " AND "))
 			generatedSQL.WriteString(sql + "\n")
 
 			tag, err := tx.Exec(ctx, sql, args...)
@@ -704,13 +717,13 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			argIdx := 1
 
 			for col, val := range ch.NewValues {
-				cols = append(cols, fmt.Sprintf(`"%s"`, col))
+				cols = append(cols, fmt.Sprintf(`"%s"`, escapePostgresIdentifier(col)))
 				placeholders = append(placeholders, fmt.Sprintf(`$%d`, argIdx))
 				args = append(args, val)
 				argIdx++
 			}
 
-			sql := fmt.Sprintf(`INSERT INTO "%s"."%s" (%s) VALUES (%s);`, schema, ch.Table, strings.Join(cols, ", "), strings.Join(placeholders, ", "))
+			sql := fmt.Sprintf(`INSERT INTO "%s"."%s" (%s) VALUES (%s);`, escapePostgresIdentifier(schema), escapePostgresIdentifier(ch.Table), strings.Join(cols, ", "), strings.Join(placeholders, ", "))
 			generatedSQL.WriteString(sql + "\n")
 
 			tag, err := tx.Exec(ctx, sql, args...)
@@ -730,12 +743,12 @@ func (e *Engine) ApplyPendingChanges(ctx context.Context, changes types.PendingC
 			argIdx := 1
 
 			for pkCol, pkVal := range ch.PrimaryKey {
-				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = $%d`, pkCol, argIdx))
+				whereClauses = append(whereClauses, fmt.Sprintf(`"%s" = $%d`, escapePostgresIdentifier(pkCol), argIdx))
 				args = append(args, pkVal)
 				argIdx++
 			}
 
-			sql := fmt.Sprintf(`DELETE FROM "%s"."%s" WHERE %s;`, schema, ch.Table, strings.Join(whereClauses, " AND "))
+			sql := fmt.Sprintf(`DELETE FROM "%s"."%s" WHERE %s;`, escapePostgresIdentifier(schema), escapePostgresIdentifier(ch.Table), strings.Join(whereClauses, " AND "))
 			generatedSQL.WriteString(sql + "\n")
 
 			tag, err := tx.Exec(ctx, sql, args...)
@@ -769,6 +782,9 @@ func (e *Engine) ExplainQuery(ctx context.Context, query string) (*types.QueryPl
 	}
 
 	start := time.Now()
+	if info := types.ClassifyStatement(query); !info.Explainable() {
+		return types.ExplainRefusedResult(info), nil
+	}
 	explainSQL := fmt.Sprintf("EXPLAIN (COSTS, BUFFERS, VERBOSE, FORMAT TEXT) %s", query)
 
 	rows, err := e.pool.Query(ctx, explainSQL)
@@ -802,18 +818,25 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 	}
 
 	start := time.Now()
-	trimmed := strings.TrimSpace(query)
-	upper := strings.ToUpper(trimmed)
+	info := types.ClassifyStatement(query)
 
-	isMutation := strings.HasPrefix(upper, "UPDATE") ||
-		strings.HasPrefix(upper, "DELETE") ||
-		strings.HasPrefix(upper, "INSERT") ||
-		strings.HasPrefix(upper, "DROP") ||
-		strings.HasPrefix(upper, "ALTER")
+	// Postgres DDL is transactional, so reads, DML and DDL can all run inside a
+	// transaction that is rolled back. Anything else (multiple statements,
+	// COMMIT, CALL, DO, GRANT, …) could escape the rollback and is refused.
+	if info.Kind == types.StmtUnknown {
+		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+		return types.UnsafeSimulationResult(query, info, types.UnsafeSimulationReason(info, "PostgreSQL"), elapsed), nil
+	}
 
-	if !isMutation {
-		// Read-only query simulation
-		rows, err := e.pool.Query(ctx, query)
+	if info.Kind == types.StmtRead {
+		// Read-only transaction: also blocks writes from volatile functions (nextval, …).
+		tx, err := e.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("failed to open read-only sandbox transaction: %w", err)
+		}
+		defer tx.Rollback(ctx)
+
+		rows, err := tx.Query(ctx, query)
 		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 		if err != nil {
 			return &types.SimulationResult{
@@ -844,9 +867,9 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 
 	// For UPDATE or DELETE, attempt to capture preview of affected rows before executing
 	var previewRows []map[string]interface{}
-	if strings.HasPrefix(upper, "UPDATE") || strings.HasPrefix(upper, "DELETE") {
-		tableName := types.ExtractTableNameFromMutation(trimmed)
-		whereClause := types.ExtractWhereClause(trimmed)
+	if info.Verb == "UPDATE" || info.Verb == "DELETE" {
+		tableName := types.ExtractTableNameFromMutation(info.Body)
+		whereClause := types.ExtractWhereClause(info.Body)
 		if tableName != "" {
 			schema := e.config.Schema
 			if schema == "" {
@@ -907,4 +930,8 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 
 func escapeSql(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
+}
+
+func escapePostgresIdentifier(id string) string {
+	return strings.ReplaceAll(id, "\"", "\"\"")
 }

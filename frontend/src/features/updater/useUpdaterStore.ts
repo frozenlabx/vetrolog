@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { apiBridge, UpdateInfoBridge } from '@/services/apiBridge';
+import { apiBridge, UpdateInfoBridge, isWailsApp } from '@/services/apiBridge';
 import { EventsOn } from '@/../wailsjs/runtime/runtime';
 
 export type UpdaterStatus =
@@ -41,7 +41,7 @@ interface UpdaterStoreState {
   initEventListeners: () => () => void;
 }
 
-export const CURRENT_APP_VERSION = 'v1.4.0';
+export const CURRENT_APP_VERSION = 'v1.6.0';
 
 export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   status: 'idle',
@@ -76,7 +76,8 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       set({ status: 'idle', updateInfo: info });
 
       // If update is available and assetUrl is found, automatically trigger background download
-      if (info.assetUrl) {
+      // ONLY in standalone desktop Wails app. Web / Extension modes notify the user to view or update via Marketplace.
+      if (isWailsApp() && info.assetUrl) {
         await get().startDownload();
       }
     } catch (err: any) {
@@ -87,7 +88,17 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 
   startDownload: async () => {
     const { updateInfo } = get();
-    if (!updateInfo || !updateInfo.assetUrl) return;
+    if (!updateInfo) return;
+
+    // In Web / VS Code Extension mode, open release link directly in browser
+    if (!isWailsApp()) {
+      if (typeof window !== 'undefined') {
+        window.open(updateInfo.releaseUrl || 'https://github.com/Tanvirul-swe/vetrolog/releases', '_blank');
+      }
+      return;
+    }
+
+    if (!updateInfo.assetUrl) return;
 
     set({
       status: 'downloading',
@@ -151,9 +162,9 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   simulateUpdateFlow: () => {
     const mockInfo: UpdateInfoBridge = {
       currentVersion: CURRENT_APP_VERSION,
-      latestVersion: 'v1.4.0',
-      releaseName: 'v1.4.0 — Multi-Database Studio & Enterprise Scale',
-      releaseNotes: '### What is New in v1.4.0:\n• Full Remote Database Management: PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, Redis Studio, SQLite\n• Direct URL import & encrypted credential storage with SSH tunneling\n• Enterprise scale safeguards: instant O(1) row counts on million-row tables\n• Dialect-aware AI SQL generation with stop button and smart schema pruning\n• Seamless workspace switching between Mobile ADB and Remote databases',
+      latestVersion: 'v1.6.0',
+      releaseName: 'v1.6.0 — Google Sign-In, Privacy-Preserving Telemetry & Cloud Ecosystem',
+      releaseNotes: '### What is New in v1.6.0:\n• Google OAuth 2.0 Sign-In: Secure one-click Google authentication with encrypted local session storage\n• Privacy-Preserving Telemetry: Anonymous usage insights powered by GA4 Measurement Protocol with full opt-out\n• Multi-Platform CI/CD Secrets Injection: Out-of-the-box binaries with compile-time ldflags\n• Enhanced UI Profile Modal: Live user avatar, name, and email with 1-click Sign Out',
       releaseUrl: 'https://github.com/Tanvirul-swe/vetrolog/releases',
       assetUrl: 'https://github.com/Tanvirul-swe/vetrolog/releases/download/v1.2.0/VetroLog-macOS-Universal.zip',
       assetName: 'VetroLog-macOS-Universal.zip',
