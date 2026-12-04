@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -71,27 +73,48 @@ type GitHubAsset struct {
 	ContentType        string `json:"content_type"`
 }
 
+// releaseRepo is the only repository updates are accepted from.
+const releaseRepo = "frozenlabx/vetrolog"
+
+// maxUpdateSize caps a download so a bad response cannot fill the disk.
+const maxUpdateSize = 1 << 30
+
+var (
+	// releaseTagRe matches the release tags the updater accepts (v1.2.3, v1.2.3-beta.1).
+	releaseTagRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$`)
+	// assetNameRe matches a plain release asset file name.
+	assetNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+)
+
 // Service manages update checks, streaming downloads, extraction, and platform restarts
 type Service struct {
-	mu           sync.Mutex
-	ctx          context.Context
-	cancelFunc   context.CancelFunc
-	httpClient   *http.Client
-	isChecking   bool
+	mu            sync.Mutex
+	ctx           context.Context
+	cancelFunc    context.CancelFunc
+	httpClient    *http.Client
+	isChecking    bool
 	isDownloading bool
-	isReady      bool
-	lastUpdate   *UpdateInfo
-	readyVersion string
-	downloadPath string
-	extractedApp string
+	isReady       bool
+	lastUpdate    *UpdateInfo
+	readyVersion  string
+	downloadPath  string
+	extractedApp  string
+
+	// Trust anchors. Fixed in production; tests point them at a local server.
+	latestReleaseAPI string       // GitHub "latest release" API endpoint
+	downloadPrefix   string       // every asset and checksum URL must start with this
+	downloadClient   *http.Client // client for asset and checksum downloads
+	updatesDir       string       // where downloads are stored; "" = ~/.vetrolog/updates
 }
 
 // NewService creates a new updater service
 func NewService() *Service {
 	return &Service{
-		httpClient: &http.Client{
-			Timeout: 45 * time.Second,
-		},
+		httpClient:       &http.Client{Timeout: 45 * time.Second},
+		latestReleaseAPI: "https://api.github.com/repos/" + releaseRepo + "/releases/latest",
+		downloadPrefix:   "https://github.com/" + releaseRepo + "/releases/download/",
+		downloadClient:   &http.Client{Timeout: 30 * time.Minute},
 	}
 }
 
@@ -240,7 +263,7 @@ func (s *Service) CheckForUpdate() (*UpdateInfo, error) {
 		s.mu.Unlock()
 	}()
 
-	req, err := http.NewRequestWithContext(context.Background(), "GET", "https://api.github.com/repos/Tanvirul-swe/vetrolog/releases/latest", nil)
+	req, err := http.NewRequestWithContext(context.Background(), "GET", s.latestReleaseAPI, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create update request: %w", err)
 	}
@@ -258,11 +281,12 @@ func (s *Service) CheckForUpdate() (*UpdateInfo, error) {
 	}
 
 	var release GitHubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&release); err != nil {
 		return nil, fmt.Errorf("failed to decode release metadata: %w", err)
 	}
 
-	hasUpdate := CompareVersions(release.TagName, version.CurrentVersion) > 0
+	hasUpdate := !release.Draft && !release.Prerelease && releaseTagRe.MatchString(release.TagName) &&
+		CompareVersions(release.TagName, version.CurrentVersion) > 0
 
 	bestAsset := FindBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
 
@@ -294,12 +318,84 @@ func (s *Service) CheckForUpdate() (*UpdateInfo, error) {
 	return info, nil
 }
 
-// StartDownloadUpdate initiates streaming download and background unpack
+// downloadPlan is a release download whose every value came from the backend's
+// own update check and passed validation.
+type downloadPlan struct {
+	version     string
+	assetURL    string
+	assetName   string
+	assetSize   int64
+	checksumURL string
+}
+
+// validateReleaseURL accepts only <downloadPrefix><tag>/<asset> URLs for the
+// given release tag, so a download can only come from this project's releases.
+func (s *Service) validateReleaseURL(raw, tag string) (assetName string, err error) {
+	rest, ok := strings.CutPrefix(raw, s.downloadPrefix)
+	if !ok {
+		return "", fmt.Errorf("refusing download from outside %s: %s", s.downloadPrefix, raw)
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 || parts[0] != tag || !assetNameRe.MatchString(parts[1]) {
+		return "", fmt.Errorf("refusing unexpected release download URL: %s", raw)
+	}
+	return parts[1], nil
+}
+
+// planDownload validates the last update check's release for download.
+func (s *Service) planDownload(info *UpdateInfo) (*downloadPlan, error) {
+	if !releaseTagRe.MatchString(info.LatestVersion) {
+		return nil, fmt.Errorf("invalid release version %q", info.LatestVersion)
+	}
+	if info.AssetURL == "" {
+		return nil, fmt.Errorf("release %s has no download for this platform", info.LatestVersion)
+	}
+	name, err := s.validateReleaseURL(info.AssetURL, info.LatestVersion)
+	if err != nil {
+		return nil, err
+	}
+	if name != info.AssetName {
+		return nil, fmt.Errorf("asset name %q does not match its download URL", info.AssetName)
+	}
+	// Fail closed: an update that cannot be verified is not installed.
+	if info.ChecksumURL == "" {
+		return nil, fmt.Errorf("release %s publishes no checksums.txt, so the download cannot be verified; download it manually from %s", info.LatestVersion, info.ReleaseURL)
+	}
+	if _, err := s.validateReleaseURL(info.ChecksumURL, info.LatestVersion); err != nil {
+		return nil, err
+	}
+	return &downloadPlan{
+		version:     info.LatestVersion,
+		assetURL:    info.AssetURL,
+		assetName:   name,
+		assetSize:   info.AssetSize,
+		checksumURL: info.ChecksumURL,
+	}, nil
+}
+
+// StartDownloadUpdate downloads, verifies and unpacks the update found by the
+// last CheckForUpdate. assetURL and targetVersion are only cross-checked: the
+// download always uses the backend's own release data, never values from the
+// UI. Validation errors are returned; download errors are emitted as events.
 func (s *Service) StartDownloadUpdate(assetURL, targetVersion string) error {
 	s.mu.Lock()
 	if s.isDownloading {
 		s.mu.Unlock()
 		return fmt.Errorf("download already in progress")
+	}
+	info := s.lastUpdate
+	if info == nil || !info.HasUpdate {
+		s.mu.Unlock()
+		return fmt.Errorf("no update is available: check for updates first")
+	}
+	if (assetURL != "" && assetURL != info.AssetURL) || (targetVersion != "" && targetVersion != info.LatestVersion) {
+		s.mu.Unlock()
+		return fmt.Errorf("the requested download does not match the release found by the last update check")
+	}
+	plan, err := s.planDownload(info)
+	if err != nil {
+		s.mu.Unlock()
+		return err
 	}
 
 	// Cancel previous download context if any
@@ -311,6 +407,7 @@ func (s *Service) StartDownloadUpdate(assetURL, targetVersion string) error {
 	s.cancelFunc = cancel
 	s.isDownloading = true
 	s.isReady = false
+	s.readyVersion, s.downloadPath, s.extractedApp = "", "", ""
 	wCtx := s.ctx
 	s.mu.Unlock()
 
@@ -321,189 +418,183 @@ func (s *Service) StartDownloadUpdate(assetURL, targetVersion string) error {
 			s.mu.Unlock()
 		}()
 
-		homeDir, err := os.UserHomeDir()
+		assetPath, appPath, err := s.downloadAndVerify(ctx, plan, func(ev ProgressEvent) { s.emitEvent(wCtx, ev) })
 		if err != nil {
-			s.emitError(wCtx, "Failed to resolve user home directory: "+err.Error())
-			return
-		}
-
-		updateDir := filepath.Join(homeDir, ".vetrolog", "updates", targetVersion)
-		if err := os.MkdirAll(updateDir, 0755); err != nil {
-			s.emitError(wCtx, "Failed to create updates directory: "+err.Error())
-			return
-		}
-
-		// Extract filename from URL or default
-		filename := filepath.Base(assetURL)
-		if filename == "" || filename == "." || filename == "/" {
-			filename = fmt.Sprintf("vetrolog-%s-%s.pkg", runtime.GOOS, targetVersion)
-		}
-		targetFilePath := filepath.Join(updateDir, filename)
-
-		req, err := http.NewRequestWithContext(ctx, "GET", assetURL, nil)
-		if err != nil {
-			s.emitError(wCtx, "Failed to create download request: "+err.Error())
-			return
-		}
-		req.Header.Set("User-Agent", "VetroLog-AutoUpdater/1.0")
-
-		client := &http.Client{Timeout: 30 * time.Minute}
-		resp, err := client.Do(req)
-		if err != nil {
-			if ctx.Err() == context.Canceled {
+			if ctx.Err() != nil {
 				s.emitEvent(wCtx, ProgressEvent{Status: "cancelled"})
 				return
 			}
-			s.emitError(wCtx, "Download failed: "+err.Error())
+			s.emitError(wCtx, err.Error())
 			return
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			s.emitError(wCtx, fmt.Sprintf("Download server returned status HTTP %d", resp.StatusCode))
-			return
-		}
-
-		out, err := os.Create(targetFilePath)
-		if err != nil {
-			s.emitError(wCtx, "Failed to create destination file: "+err.Error())
-			return
-		}
-		defer out.Close()
-
-		hasher := sha256.New()
-		multiWriter := io.MultiWriter(out, hasher)
-
-		totalBytes := resp.ContentLength
-		totalStr := FormatBytes(totalBytes)
-		var bytesRead int64
-		startTime := time.Now()
-		lastEmit := time.Now()
-
-		buf := make([]byte, 32*1024)
-		for {
-			select {
-			case <-ctx.Done():
-				out.Close()
-				os.Remove(targetFilePath)
-				s.emitEvent(wCtx, ProgressEvent{Status: "cancelled"})
-				return
-			default:
-			}
-
-			n, readErr := resp.Body.Read(buf)
-			if n > 0 {
-				_, writeErr := multiWriter.Write(buf[:n])
-				if writeErr != nil {
-					s.emitError(wCtx, "Failed to write download chunk: "+writeErr.Error())
-					return
-				}
-				bytesRead += int64(n)
-
-				now := time.Now()
-				// Throttle progress events to every 100ms
-				if now.Sub(lastEmit) > 100*time.Millisecond || (totalBytes > 0 && bytesRead == totalBytes) {
-					elapsedSec := now.Sub(startTime).Seconds()
-					var speedStr string
-					if elapsedSec > 0 {
-						speed := float64(bytesRead) / elapsedSec
-						speedStr = FormatSpeed(speed)
-					}
-
-					var percent int
-					if totalBytes > 0 {
-						percent = int((bytesRead * 100) / totalBytes)
-					}
-
-					s.emitEvent(wCtx, ProgressEvent{
-						Percent:    percent,
-						Speed:      speedStr,
-						Downloaded: FormatBytes(bytesRead),
-						Total:      totalStr,
-						BytesRead:  bytesRead,
-						TotalBytes: totalBytes,
-						Status:     "downloading",
-					})
-					lastEmit = now
-				}
-			}
-
-			if readErr != nil {
-				if readErr == io.EOF {
-					break
-				}
-				s.emitError(wCtx, "Download stream interrupted: "+readErr.Error())
-				return
-			}
-		}
-
-		out.Close()
-
-		computedHash := hex.EncodeToString(hasher.Sum(nil))
-
-		// Check and enforce SHA-256 integrity if release checksum manifest is available
-		s.mu.Lock()
-		checksumURL := ""
-		if s.lastUpdate != nil {
-			checksumURL = s.lastUpdate.ChecksumURL
-		}
-		s.mu.Unlock()
-
-		if checksumURL != "" {
-			expectedHash, err := s.fetchExpectedChecksum(ctx, checksumURL, filename)
-			if err == nil && expectedHash != "" {
-				if !strings.EqualFold(computedHash, expectedHash) {
-					_ = os.Remove(targetFilePath)
-					s.emitError(wCtx, fmt.Sprintf("Security Verification Failed: Computed SHA-256 (%s) does not match release checksum (%s)", computedHash, expectedHash))
-					return
-				}
-				log.Printf("[VetroLog Updater] Verified SHA-256 for %s successfully: %s", filename, computedHash)
-			}
-		}
-
-		var extractedAppPath string
-		// If on macOS and downloaded a .zip archive, extract the .app bundle
-		if runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(filename), ".zip") {
-			s.emitEvent(wCtx, ProgressEvent{
-				Percent: 100,
-				Status:  "extracting",
-				Total:   totalStr,
-			})
-
-			appDir, extractErr := extractZipApp(targetFilePath, updateDir)
-			if extractErr != nil {
-				s.emitError(wCtx, "Failed to extract macOS app bundle: "+extractErr.Error())
-				return
-			}
-			extractedAppPath = appDir
 		}
 
 		s.mu.Lock()
 		s.isReady = true
-		s.readyVersion = targetVersion
-		s.downloadPath = targetFilePath
-		s.extractedApp = extractedAppPath
+		s.readyVersion = plan.version
+		s.downloadPath = assetPath
+		s.extractedApp = appPath
 		s.mu.Unlock()
 
-		// Final ready notification
-		s.emitEvent(wCtx, ProgressEvent{
-			Percent:    100,
-			Downloaded: totalStr,
-			Total:      totalStr,
-			Status:     "ready",
-		})
-
+		s.emitEvent(wCtx, ProgressEvent{Percent: 100, Status: "ready"})
 		if wCtx != nil {
 			wailsRuntime.EventsEmit(wCtx, "updater:ready", map[string]interface{}{
-				"version":   targetVersion,
-				"assetPath": targetFilePath,
-				"appPath":   extractedAppPath,
-				"fileName":  filename,
+				"version":   plan.version,
+				"assetPath": assetPath,
+				"appPath":   appPath,
+				"fileName":  plan.assetName,
 			})
 		}
 	}()
 
 	return nil
+}
+
+func (s *Service) updateDirFor(version string) (string, error) {
+	base := s.updatesDir
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve user home directory: %w", err)
+		}
+		base = filepath.Join(home, ".vetrolog", "updates")
+	}
+	return filepath.Join(base, version), nil
+}
+
+// downloadAndVerify fetches the release checksum first, then streams the asset
+// to a temporary file while hashing it. The asset is kept only if its SHA-256
+// matches the published checksum; on macOS the verified zip is then unpacked.
+func (s *Service) downloadAndVerify(ctx context.Context, plan *downloadPlan, progress func(ProgressEvent)) (assetPath, appPath string, err error) {
+	updateDir, err := s.updateDirFor(plan.version)
+	if err != nil {
+		return "", "", err
+	}
+	// Start clean so nothing from an earlier, unverified attempt can be applied.
+	if err := os.RemoveAll(updateDir); err != nil {
+		return "", "", fmt.Errorf("failed to clear updates directory: %w", err)
+	}
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		return "", "", fmt.Errorf("failed to create updates directory: %w", err)
+	}
+
+	expectedHash, err := s.fetchExpectedChecksum(ctx, plan.checksumURL, plan.assetName)
+	if err != nil {
+		return "", "", fmt.Errorf("cannot verify the update, so it was not downloaded: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "GET", plan.assetURL, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create download request: %w", err)
+	}
+	req.Header.Set("User-Agent", "VetroLog-AutoUpdater/1.0")
+
+	resp, err := s.downloadClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("download failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("download server returned HTTP %d", resp.StatusCode)
+	}
+
+	finalPath := filepath.Join(updateDir, plan.assetName)
+	partPath := finalPath + ".part"
+	out, err := os.OpenFile(partPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create destination file: %w", err)
+	}
+	keep := false
+	defer func() {
+		_ = out.Close()
+		if !keep {
+			_ = os.Remove(partPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	totalBytes := resp.ContentLength
+	if totalBytes <= 0 {
+		totalBytes = plan.assetSize
+	}
+	totalStr := FormatBytes(totalBytes)
+	var bytesRead int64
+	startTime := time.Now()
+	lastEmit := time.Time{}
+	body := io.LimitReader(resp.Body, maxUpdateSize+1)
+
+	buf := make([]byte, 32*1024)
+	for {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		n, readErr := body.Read(buf)
+		if n > 0 {
+			if _, err := out.Write(buf[:n]); err != nil {
+				return "", "", fmt.Errorf("failed to write download: %w", err)
+			}
+			hasher.Write(buf[:n])
+			bytesRead += int64(n)
+			if bytesRead > maxUpdateSize {
+				return "", "", fmt.Errorf("download exceeds %s; refusing", FormatBytes(maxUpdateSize))
+			}
+
+			now := time.Now()
+			if now.Sub(lastEmit) > 100*time.Millisecond || (totalBytes > 0 && bytesRead == totalBytes) {
+				var speedStr string
+				if elapsed := now.Sub(startTime).Seconds(); elapsed > 0 {
+					speedStr = FormatSpeed(float64(bytesRead) / elapsed)
+				}
+				var percent int
+				if totalBytes > 0 {
+					percent = int((bytesRead * 100) / totalBytes)
+				}
+				progress(ProgressEvent{
+					Percent:    percent,
+					Speed:      speedStr,
+					Downloaded: FormatBytes(bytesRead),
+					Total:      totalStr,
+					BytesRead:  bytesRead,
+					TotalBytes: totalBytes,
+					Status:     "downloading",
+				})
+				lastEmit = now
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return "", "", ctx.Err()
+			}
+			return "", "", fmt.Errorf("download interrupted: %w", readErr)
+		}
+	}
+	if err := out.Close(); err != nil {
+		return "", "", fmt.Errorf("failed to save download: %w", err)
+	}
+
+	computedHash := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(computedHash, expectedHash) {
+		return "", "", fmt.Errorf("security verification failed: the download's SHA-256 (%s) does not match the release checksum (%s)", computedHash, expectedHash)
+	}
+	log.Printf("[VetroLog Updater] Verified SHA-256 for %s: %s", plan.assetName, computedHash)
+
+	if err := os.Rename(partPath, finalPath); err != nil {
+		return "", "", fmt.Errorf("failed to save download: %w", err)
+	}
+	keep = true
+
+	if runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(plan.assetName), ".zip") {
+		progress(ProgressEvent{Percent: 100, Status: "extracting", Total: totalStr})
+		appDir, err := extractZipApp(finalPath, updateDir)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to extract macOS app bundle: %w", err)
+		}
+		appPath = appDir
+	}
+	return finalPath, appPath, nil
 }
 
 // CancelUpdate stops any ongoing download
@@ -522,19 +613,24 @@ func (s *Service) CancelUpdate() error {
 	return nil
 }
 
-// ApplyUpdateAndRestart applies the update and restarts VetroLog
+// ApplyUpdateAndRestart installs the verified download and restarts VetroLog.
+// It only applies a download that StartDownloadUpdate completed and verified.
 func (s *Service) ApplyUpdateAndRestart(targetVersion string) error {
 	s.mu.Lock()
 	ready := s.isReady
+	readyVersion := s.readyVersion
 	extractedApp := s.extractedApp
 	downloadPath := s.downloadPath
 	s.mu.Unlock()
 
-	if !ready && downloadPath == "" {
-		return fmt.Errorf("no update is downloaded and ready to apply")
+	if !ready || downloadPath == "" {
+		return fmt.Errorf("no verified update is downloaded and ready to apply")
+	}
+	if targetVersion != "" && targetVersion != readyVersion {
+		return fmt.Errorf("the downloaded update is %s, not %s", readyVersion, targetVersion)
 	}
 
-	log.Printf("[VetroLog Updater] Applying update for %s (OS: %s)...", targetVersion, runtime.GOOS)
+	log.Printf("[VetroLog Updater] Applying update for %s (OS: %s)...", readyVersion, runtime.GOOS)
 
 	switch runtime.GOOS {
 	case "darwin":
@@ -548,19 +644,28 @@ func (s *Service) ApplyUpdateAndRestart(targetVersion string) error {
 	}
 }
 
+// macReplaceScript swaps the app bundle at $1 for the one at $2 after waiting
+// $3 seconds for VetroLog to exit, then opens it. The new bundle is copied
+// next to the old one first and swapped in with renames, so a failed copy or
+// rename leaves (or puts back) the working app instead of deleting it. Paths
+// are passed as arguments, never pasted into the script.
+const macReplaceScript = `sleep "$3"
+cur=$1; new=$2; tmp="$cur.vetrolog-new"; old="$cur.vetrolog-old"
+rm -rf "$tmp" "$old"
+if ! cp -R "$new" "$tmp"; then rm -rf "$tmp"; open "$cur"; exit 1; fi
+if ! mv "$cur" "$old"; then rm -rf "$tmp"; open "$cur"; exit 1; fi
+if mv "$tmp" "$cur"; then rm -rf "$old"; else mv "$old" "$cur"; fi
+xattr -dr com.apple.quarantine "$cur" 2>/dev/null
+open "$cur"
+`
+
 // applyMacOSUpdate replaces the current VetroLog.app bundle and launches the new version
 func (s *Service) applyMacOSUpdate(newAppPath, zipPath string) error {
 	if newAppPath == "" {
-		// Attempt to locate VetroLog.app inside update folder
-		dir := filepath.Dir(zipPath)
-		candidate := filepath.Join(dir, "VetroLog.app")
-		if _, err := os.Stat(candidate); err == nil {
-			newAppPath = candidate
-		}
+		return fmt.Errorf("could not find the extracted VetroLog.app to apply")
 	}
-
-	if newAppPath == "" {
-		return fmt.Errorf("could not find extracted VetroLog.app to apply")
+	if _, err := os.Stat(filepath.Join(newAppPath, "Contents", "MacOS")); err != nil {
+		return fmt.Errorf("the downloaded update does not contain a valid app bundle: %w", err)
 	}
 
 	// Detect currently running app bundle
@@ -592,11 +697,7 @@ func (s *Service) applyMacOSUpdate(newAppPath, zipPath string) error {
 		return nil
 	}
 
-	// Helper script: wait for current process to cleanly exit, replace .app, clear quarantine, and open
-	script := fmt.Sprintf(`sleep 1.2 && rm -rf "%s" && cp -R "%s" "%s" && xattr -dr com.apple.quarantine "%s" 2>/dev/null && open "%s"`,
-		currentAppPath, newAppPath, currentAppPath, currentAppPath, currentAppPath)
-
-	cmd := exec.Command("sh", "-c", script)
+	cmd := exec.Command("sh", "-c", macReplaceScript, "vetrolog-update", currentAppPath, newAppPath, "1.2")
 	detachProcess(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -611,11 +712,15 @@ func (s *Service) applyMacOSUpdate(newAppPath, zipPath string) error {
 	return nil
 }
 
-// applyWindowsUpdate runs installer silently or swaps portable binary
+// applyWindowsUpdate runs the NSIS installer silently, or shows a portable download.
 func (s *Service) applyWindowsUpdate(downloadPath string) error {
 	if strings.HasSuffix(strings.ToLower(downloadPath), ".exe") {
-		// Silent installer execution
-		cmd := exec.Command("cmd.exe", "/C", "start", "", downloadPath, "/SILENT")
+		// Start-Process goes through ShellExecute, so the installer can request
+		// elevation. The path is read from the environment, not parsed as part
+		// of a command line. NSIS installers use /S (case-sensitive) for silent.
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"Start-Process -FilePath $env:VETROLOG_INSTALLER -ArgumentList '/S'")
+		cmd.Env = append(os.Environ(), "VETROLOG_INSTALLER="+downloadPath)
 		detachProcess(cmd)
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("failed to launch installer: %w", err)
@@ -627,17 +732,17 @@ func (s *Service) applyWindowsUpdate(downloadPath string) error {
 		return nil
 	}
 
-	// Fallback: open directory containing downloaded update
-	exec.Command("explorer.exe", "/select,", downloadPath).Start()
+	// Portable build: show the verified download for the user to unpack.
+	if err := exec.Command("explorer.exe", "/select,", downloadPath).Start(); err != nil {
+		return fmt.Errorf("please install the downloaded update manually from: %s", downloadPath)
+	}
 	return nil
 }
 
-// applyLinuxUpdate applies debian package or restarts binary
+// applyLinuxUpdate installs the .deb with pkexec and restarts VetroLog.
 func (s *Service) applyLinuxUpdate(downloadPath string) error {
 	if strings.HasSuffix(strings.ToLower(downloadPath), ".deb") {
-		// Use pkexec or gdebi to install
-		script := fmt.Sprintf(`pkexec dpkg -i '%s' && /usr/bin/vetrolog &`, downloadPath)
-		cmd := exec.Command("sh", "-c", script)
+		cmd := exec.Command("sh", "-c", `pkexec dpkg -i "$1" && exec /usr/bin/vetrolog`, "vetrolog-update", downloadPath)
 		detachProcess(cmd)
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("failed to launch deb package installer: %w", err)
@@ -676,15 +781,20 @@ func extractZipApp(zipPath, targetDir string) (string, error) {
 	}
 	defer r.Close()
 
+	root, err := filepath.Abs(targetDir)
+	if err != nil {
+		return "", err
+	}
+
 	var appBundlePath string
 
 	for _, f := range r.File {
-		cleanName := filepath.Clean(f.Name)
-		if strings.HasPrefix(cleanName, "..") {
-			continue // prevent zip slip
+		destPath := filepath.Join(root, f.Name)
+		// Zip slip: every entry must stay inside targetDir.
+		if rel, err := filepath.Rel(root, destPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("archive entry escapes the update directory: %s", f.Name)
 		}
-
-		destPath := filepath.Join(targetDir, cleanName)
+		cleanName := filepath.ToSlash(filepath.Clean(f.Name))
 
 		if strings.HasSuffix(cleanName, ".app") || strings.Contains(cleanName, ".app/") {
 			if appBundlePath == "" {
@@ -706,13 +816,36 @@ func extractZipApp(zipPath, targetDir string) (string, error) {
 			return "", err
 		}
 
+		if f.Mode()&os.ModeSymlink != 0 {
+			// App bundles use relative symlinks (e.g. Versions/Current -> A).
+			// Allow only relative targets without "..": such links point
+			// downward from their own directory, so no chain of them can lead
+			// outside the update directory (a textual check could be fooled).
+			rc, err := f.Open()
+			if err != nil {
+				return "", err
+			}
+			target, err := io.ReadAll(io.LimitReader(rc, 4096))
+			rc.Close()
+			if err != nil {
+				return "", err
+			}
+			if !safeSymlinkTarget(string(target)) {
+				return "", fmt.Errorf("archive symlink points outside the update: %s -> %s", f.Name, target)
+			}
+			if err := os.Symlink(string(target), destPath); err != nil {
+				return "", err
+			}
+			continue
+		}
+
 		rc, err := f.Open()
 		if err != nil {
 			return "", err
 		}
 
 		// Ensure executable mode for binary files
-		mode := f.Mode()
+		mode := f.Mode().Perm()
 		if strings.Contains(destPath, "Contents/MacOS/") {
 			mode = 0755
 		}
@@ -732,12 +865,27 @@ func extractZipApp(zipPath, targetDir string) (string, error) {
 	}
 
 	if appBundlePath == "" {
-		appBundlePath = filepath.Join(targetDir, "VetroLog.app")
+		appBundlePath = filepath.Join(root, "VetroLog.app")
 	}
 
 	return appBundlePath, nil
 }
 
+func safeSymlinkTarget(target string) bool {
+	if target == "" || strings.HasPrefix(target, "/") || filepath.IsAbs(target) {
+		return false
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(target), "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// fetchExpectedChecksum downloads the release checksum manifest and returns
+// the SHA-256 listed for targetFilename. A missing manifest, a missing entry or
+// a malformed hash is an error: the caller must not install unverified files.
 func (s *Service) fetchExpectedChecksum(ctx context.Context, checksumURL, targetFilename string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", checksumURL, nil)
 	if err != nil {
@@ -745,36 +893,47 @@ func (s *Service) fetchExpectedChecksum(ctx context.Context, checksumURL, target
 	}
 	req.Header.Set("User-Agent", "VetroLog-AutoUpdater/1.0")
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := s.downloadClient.Do(req.WithContext(tctx))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("checksum download failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("checksum HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("checksum download returned HTTP %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("checksum download failed: %w", err)
 	}
 
-	lines := strings.Split(string(body), "\n")
-	for _, l := range lines {
+	var found string
+	for _, l := range strings.Split(string(body), "\n") {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
 		parts := strings.Fields(l)
-		if len(parts) >= 2 {
-			hash := parts[0]
-			file := strings.TrimPrefix(parts[1], "*")
-			if filepath.Base(file) == targetFilename {
-				return hash, nil
-			}
+		if len(parts) < 2 {
+			continue
 		}
+		file := strings.TrimPrefix(parts[1], "*")
+		if path.Base(file) != targetFilename {
+			continue
+		}
+		if !sha256HexRe.MatchString(parts[0]) {
+			return "", fmt.Errorf("checksum for %s is not a SHA-256 hash", targetFilename)
+		}
+		if found != "" && !strings.EqualFold(found, parts[0]) {
+			return "", fmt.Errorf("checksums.txt lists conflicting hashes for %s", targetFilename)
+		}
+		found = parts[0]
 	}
-	return "", nil
+	if found == "" {
+		return "", fmt.Errorf("checksums.txt has no entry for %s", targetFilename)
+	}
+	return found, nil
 }

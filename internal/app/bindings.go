@@ -240,7 +240,8 @@ func (a *App) CheckForUpdate() (*updater.UpdateInfo, error) {
 	return a.updater.CheckForUpdate()
 }
 
-// StartDownloadUpdate begins downloading the update artifact in the background
+// StartDownloadUpdate downloads and verifies the update found by the last CheckForUpdate.
+// The arguments are only cross-checked against that release; they cannot redirect the download.
 func (a *App) StartDownloadUpdate(assetURL, version string) error {
 	return a.updater.StartDownloadUpdate(assetURL, version)
 }

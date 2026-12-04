@@ -447,15 +447,14 @@ export const apiBridge = {
     }
   },
 
+  /**
+   * Desktop: starts the verified background download; rejects with the
+   * backend's reason (e.g. the release has no checksums) if it cannot start.
+   */
   startDownloadUpdate: async (assetUrl: string, version: string): Promise<boolean> => {
     if (isWailsApp()) {
-      try {
-        await AppBindings.StartDownloadUpdate(assetUrl, version);
-        return true;
-      } catch (err) {
-        console.error('StartDownloadUpdate failed:', err);
-        return false;
-      }
+      await AppBindings.StartDownloadUpdate(assetUrl, version);
+      return true;
     }
     // In Web / VS Code mode, open the download / release link directly
     if (typeof window !== 'undefined' && assetUrl) {
@@ -465,15 +464,11 @@ export const apiBridge = {
     return false;
   },
 
+  /** Desktop only; rejects with the backend's reason if the update cannot be applied. */
   applyUpdateAndRestart: async (version: string): Promise<boolean> => {
     if (isWailsApp()) {
-      try {
-        await AppBindings.ApplyUpdateAndRestart(version);
-        return true;
-      } catch (err) {
-        console.error('ApplyUpdateAndRestart failed:', err);
-        return false;
-      }
+      await AppBindings.ApplyUpdateAndRestart(version);
+      return true;
     }
     return false;
   },
