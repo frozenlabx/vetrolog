@@ -152,6 +152,12 @@ func parseRemoteLsOutput(out string) map[string]remoteFileStat {
 }
 
 func (s *Service) ensureDatabaseSynced(deviceID, packageName, remotePath string, forceFresh bool) (*dbCacheEntry, error) {
+	// Every database operation starts here: reject bad input before any adb call
+	// or cache entry is created for it.
+	if err := validateTarget(packageName, remotePath); err != nil {
+		return nil, err
+	}
+
 	cacheKey := fmt.Sprintf("%s:%s:%s", deviceID, packageName, remotePath)
 	fileName := filepath.Base(remotePath)
 	localPath := s.getLocalCachePath(deviceID, packageName, fileName)
@@ -168,8 +174,9 @@ func (s *Service) ensureDatabaseSynced(deviceID, packageName, remotePath string,
 	}
 
 	// 2. Fast remote stat check (~20-30ms)
-	cmd := fmt.Sprintf("sh -c 'ls -l %s* 2>/dev/null'", QuotePosixShell(remotePath))
-	out, err := s.client.RunAs(deviceID, packageName, cmd)
+	// The path is quoted inside the script (the trailing * globs the -wal/-shm/
+	// -journal siblings); RunAsScript quotes the script itself for the device shell.
+	out, err := s.client.RunAsScript(deviceID, packageName, "ls -l "+QuotePosixShell(remotePath)+"* 2>/dev/null")
 	if err != nil && strings.TrimSpace(out) == "" {
 		// Fallback to local file if available
 		if fi, errStat := os.Stat(localPath); errStat == nil && fi.Size() > 0 {
@@ -314,10 +321,10 @@ func (s *Service) ListDevices() ([]Device, error) {
 
 // IsAppRunning checks if the specified package currently has an active PID on the device.
 func (s *Service) IsAppRunning(deviceID, packageName string) bool {
-	if deviceID == "" || packageName == "" {
+	if deviceID == "" || !IsValidPackageName(packageName) {
 		return false
 	}
-	out, err := s.client.RunDevice(deviceID, "shell", fmt.Sprintf("pidof %s", packageName))
+	out, err := s.client.RunDeviceShell(deviceID, "pidof", packageName)
 	if err != nil {
 		return false
 	}
@@ -405,7 +412,7 @@ func (s *Service) DiscoverDatabases(deviceID, packageName string) ([]DiscoveredD
 	}
 
 	for _, d := range dirsToSearch {
-		out, err := s.client.RunAs(deviceID, packageName, fmt.Sprintf("ls -la %s", QuotePosixShell(d.remoteDir)))
+		out, err := s.client.RunAs(deviceID, packageName, "ls", "-la", d.remoteDir)
 		if err != nil || strings.Contains(out, "No such file") {
 			continue
 		}
