@@ -3,6 +3,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -796,13 +797,37 @@ func (e *Engine) ExplainQuery(ctx context.Context, query string) (*types.QueryPl
 	}
 
 	start := time.Now()
-	// Enable SHOWPLAN_ALL for execution plan inspection
-	_, _ = e.dbInstance.ExecContext(ctx, "SET SHOWPLAN_ALL ON;")
+	if info := types.ClassifyStatement(query); !info.Explainable() {
+		return types.ExplainRefusedResult(info), nil
+	}
+
+	// SHOWPLAN_ALL is a session setting: it must be enabled on the same physical
+	// connection that receives the query, or the query would really execute on
+	// another pooled connection. Pin one connection for the whole operation.
+	conn, err := e.dbInstance.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to acquire connection for explain: %w", err)
+	}
 	defer func() {
-		_, _ = e.dbInstance.ExecContext(ctx, "SET SHOWPLAN_ALL OFF;")
+		offCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, offErr := conn.ExecContext(offCtx, "SET SHOWPLAN_ALL OFF;"); offErr != nil {
+			// Never return a connection with SHOWPLAN still on to the pool:
+			// ErrBadConn makes database/sql discard it.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		_ = conn.Close()
 	}()
 
-	rows, err := e.dbInstance.QueryContext(ctx, query)
+	if _, err := conn.ExecContext(ctx, "SET SHOWPLAN_ALL ON;"); err != nil {
+		return &types.QueryPlanResult{
+			Success:    false,
+			Error:      "failed to enable SHOWPLAN_ALL: " + err.Error(),
+			DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
+		}, nil
+	}
+
+	rows, err := conn.QueryContext(ctx, query)
 	elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
 		return &types.QueryPlanResult{
@@ -841,10 +866,18 @@ func (e *Engine) SimulateQuery(ctx context.Context, query string) (*types.Simula
 	}
 
 	start := time.Now()
-	trimmed := strings.TrimSpace(query)
-	isMutation := !strings.HasPrefix(strings.ToUpper(trimmed), "SELECT")
+	info := types.ClassifyStatement(query)
 
-	if !isMutation {
+	// SQL Server DDL is transactional, and statements that are not (CREATE
+	// DATABASE, BACKUP, …) fail inside a user transaction. Anything unclassified
+	// (EXEC of a procedure, multiple statements, COMMIT, GRANT, …) could escape
+	// the rollback and is refused.
+	if info.Kind == types.StmtUnknown {
+		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
+		return types.UnsafeSimulationResult(query, info, types.UnsafeSimulationReason(info, "SQL Server"), elapsed), nil
+	}
+
+	if info.Kind == types.StmtRead {
 		return &types.SimulationResult{
 			Query:        query,
 			IsMutation:   false,
