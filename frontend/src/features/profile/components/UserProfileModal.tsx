@@ -266,7 +266,7 @@ export function UserProfileModal({ isOpen, onClose }: UserProfileModalProps) {
                   </div>
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-muted-foreground">App Version</span>
-                    <span className="font-mono text-foreground font-semibold">v1.6.0</span>
+                    <span className="font-mono text-foreground font-semibold">v1.6.1</span>
                   </div>
                 </div>
 

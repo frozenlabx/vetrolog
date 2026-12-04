@@ -1,6 +1,6 @@
 # Maintainer: Md. Tanvirul Islam <tanvirul.islam.swe@gmail.com>
 pkgname=vetrolog-bin
-pkgver=1.6.0
+pkgver=1.6.1
 pkgrel=1
 pkgdesc="High-performance desktop SQLite database inspector for mobile developers (Flutter, Android, React Native)"
 arch=('x86_64')
