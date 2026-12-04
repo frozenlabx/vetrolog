@@ -15,6 +15,8 @@ import {
   Sparkles,
   Server,
   FolderOpen,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import { CellRenderer } from './CellRenderer';
 import { GridToolbar } from './GridToolbar';
@@ -65,6 +67,8 @@ export function DataGrid({
   const pendingChanges = useStagedChangesStore((s) => s.pendingChanges);
 
   const isInitialLoading = useAdbStore((s) => s.isInitialLoading);
+  const adbWriteError = useAdbStore((s) => s.writeError);
+  const clearAdbWriteError = useAdbStore((s) => s.clearWriteError);
   const discoveryStage = useAdbStore((s) => s.discoveryStage);
   const discoveryMessage = useAdbStore((s) => s.discoveryMessage);
   const isLoadingDevices = useAdbStore((s) => s.isLoadingDevices);
@@ -478,6 +482,27 @@ export function DataGrid({
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-background relative">
       <GridToolbar onRefresh={onRefresh} onRequestPage={onRequestPage} />
+
+      {adbWriteError && (
+        <div
+          role="alert"
+          className="mx-3 mt-2 p-2.5 rounded-md bg-destructive/10 border border-destructive/30 text-red-600 dark:text-red-400 text-xs flex items-start gap-2"
+        >
+          <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold">Change not saved to the device</p>
+            <p className="mt-0.5 break-words">{adbWriteError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={clearAdbWriteError}
+            aria-label="Dismiss error"
+            className="shrink-0 rounded p-0.5 hover:bg-destructive/20"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 flex overflow-hidden">
         {/* Table Viewport */}

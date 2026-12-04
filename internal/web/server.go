@@ -424,7 +424,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		}
 
 		err := s.adbServer.UpdateRow(req.DeviceID, req.PackageName, req.RemotePath, req.Table, req.PrimaryKey, req.NewValues)
-		writeJSON(w, http.StatusOK, map[string]bool{"success": err == nil})
+		writeJSON(w, http.StatusOK, writeResult(err))
 	})
 
 	// Delete row
@@ -448,7 +448,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		}
 
 		err := s.adbServer.DeleteRow(req.DeviceID, req.PackageName, req.RemotePath, req.Table, req.PrimaryKey)
-		writeJSON(w, http.StatusOK, map[string]bool{"success": err == nil})
+		writeJSON(w, http.StatusOK, writeResult(err))
 	})
 
 	// Explain custom SQL query (EXPLAIN QUERY PLAN)
@@ -1258,4 +1258,13 @@ func OpenBrowser(url string) error {
 		cmd = exec.Command("xdg-open", url)
 	}
 	return cmd.Start()
+}
+
+// writeResult reports a write outcome, including why it failed (e.g. the app
+// is running, or the device rejected the change) so the UI can show it.
+func writeResult(err error) map[string]interface{} {
+	if err != nil {
+		return map[string]interface{}{"success": false, "error": err.Error()}
+	}
+	return map[string]interface{}{"success": true}
 }

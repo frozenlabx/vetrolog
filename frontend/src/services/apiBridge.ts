@@ -288,9 +288,11 @@ export const apiBridge = {
       }),
       signal: AbortSignal.timeout(30000),
     });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return Boolean(data.success);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Request failed (HTTP ${res.status})`);
+    }
+    return true;
   },
 
   deleteRow: async (
@@ -321,9 +323,11 @@ export const apiBridge = {
       }),
       signal: AbortSignal.timeout(30000),
     });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return Boolean(data.success);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Request failed (HTTP ${res.status})`);
+    }
+    return true;
   },
 
   explainQuery: async (
