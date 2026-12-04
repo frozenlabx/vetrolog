@@ -48,7 +48,7 @@ function errorText(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export const CURRENT_APP_VERSION = 'v1.6.0';
+export const CURRENT_APP_VERSION = 'v1.6.1';
 
 export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   status: 'idle',

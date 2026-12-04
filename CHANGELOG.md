@@ -5,6 +5,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [v1.6.1] - 2026-12-04
+
+### 🚀 Overview
+**VetroLog v1.6.1** is a safety and security release. Editing a database on an Android device now actually saves to the device, safely, without corrupting the app's data. Dry runs no longer change data, and the in-app updater installs only updates it can verify.
+
+---
+
+### 🛡️ Data Safety
+
+#### Device database edits (`internal/adb`)
+* **Edits now reach the device.** Edits to a device database were never actually saved to the device. They now are.
+* **No more corruption or lost rows.** VetroLog keeps the app's journal mode (it no longer converts databases to WAL). It saves edits with a verified temp file and an atomic rename, and removes stale `-wal`/`-shm`/`-journal` files. Rows that exist only in the app's `-wal` are preserved.
+* **Close the app before editing.** Edits are refused while the app (or any of its processes) is running, because replacing a database the app has open corrupts it.
+* **Failures are reported.** If a change can't be saved, the data grid shows "Change not saved to the device" with the reason, and the local copy is reloaded from the device.
+* **Row edits change exactly one row.** An edit or delete is rolled back unless it matched exactly one row.
+
+#### SQL Playground
+* **Dry runs are safe.** Simulate and Explain never modify data. Statements that can't be safely rolled back (e.g. DDL on MySQL, which commits implicitly) are refused with an explanation instead of running for real.
+* **Safer inline editing.** Result cells are editable only when the result maps to one table through its real primary key: a single-table `SELECT` of plain columns or `*`. Other results are read-only, and failed edits show why.
+* **Fixed:** `WITH … SELECT` queries are treated as reads.
+
+---
+
+### 🔒 Security
+* **Verified updates only.** The in-app updater checks every download against the release's published `checksums.txt` and refuses anything it can't verify. It only downloads from this project's GitHub releases. On macOS, a failed update keeps the existing app instead of deleting it. Releases now publish `checksums.txt`.
+* **ADB command injection fixed.** Package names and file paths are validated and quoted at every layer of `adb shell`, so unusual names can no longer run commands on the device.
+
+---
+
+### 🧩 VS Code Extension
+* Works with older VetroLog daemon binaries, and shows the reason when the daemon fails to start.
+* Shows an update notice in web mode.
+
+---
+
+### 🔧 Maintenance
+* Dependency updates: Vite 8.3.8, lucide-react, typescript-eslint, Radix UI, and GitHub Actions.
+
+---
+
 ## [v1.6.0] - 2026-11-14
 
 ### 🚀 Overview
