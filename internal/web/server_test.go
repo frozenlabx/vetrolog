@@ -179,6 +179,7 @@ func TestOAuthCallbackForwardsDesktopSignIn(t *testing.T) {
 	t.Setenv("VETROLOG_GOOGLE_CLIENT_ID", "test-client")
 	t.Setenv("VETROLOG_GOOGLE_CLIENT_SECRET", "test-secret")
 	desktop := auth.NewService(8787)
+	desktop.SetAltPortsForTest(nil)
 	if err := desktop.StartCallbackServer(); err != nil {
 		t.Fatal(err)
 	}

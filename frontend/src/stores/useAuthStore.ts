@@ -27,6 +27,10 @@ export interface AuthState {
   clearError: () => void;
 }
 
+// Keep checking for a completed sign-in for 5 minutes (every 1.5 s): choosing
+// an account, typing a password or 2-step verification can take a while.
+const SIGN_IN_POLL_ATTEMPTS = 200;
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   isAuthenticated: false,
   user: null,
@@ -84,7 +88,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         pollTimer = setInterval(async () => {
           attempts++;
           await get().checkAuthStatus();
-          if (get().isAuthenticated || attempts > 60) {
+          if (get().isAuthenticated || attempts > SIGN_IN_POLL_ATTEMPTS) {
             stopPolling();
           }
         }, 1500);
@@ -110,7 +114,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       pollTimer = setInterval(async () => {
         attempts++;
         await get().checkAuthStatus();
-        if (get().isAuthenticated || attempts > 60) {
+        if (get().isAuthenticated || attempts > SIGN_IN_POLL_ATTEMPTS) {
           stopPolling();
         }
       }, 1500);

@@ -15,14 +15,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
-const googleAuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
-
-// Token and userinfo endpoints are variables so tests can point them at a fake.
+// Google endpoints are variables so tests can point them at a fake.
 var (
+	googleAuthEndpoint     = "https://accounts.google.com/o/oauth2/v2/auth"
 	googleTokenEndpoint    = "https://oauth2.googleapis.com/token"
 	googleUserInfoEndpoint = "https://www.googleapis.com/oauth2/v3/userinfo"
 )
@@ -38,19 +38,28 @@ var ErrInvalidState = errors.New("invalid or expired oauth state token")
 // InvalidStateHelp explains ErrInvalidState to the user on the callback page.
 const InvalidStateHelp = "This sign-in link has expired or was already used. Please sign in again from VetroLog."
 
+// pendingState is a sign-in this process started.
+type pendingState struct {
+	createdAt   time.Time
+	redirectURI string
+}
+
 // Service coordinates Google OAuth 2.0 flow and local user session persistence
 type Service struct {
 	port              int
 	clientID          string
 	clientSecret      string
-	redirectURI       string
+	redirectURI       string // default redirect: http://localhost:<port>/api/auth/google/callback
 	currentUser       *UserProfile
-	states            map[string]time.Time
+	states            map[string]pendingState
 	customSessionFile string
 	httpClient        *http.Client
 	callbackServer    *http.Server
 	callbackTimer     *time.Timer
 	handoffPort       int // private port of the running callback server; 0 if none
+	directPort        int // port Google redirects this process's sign-ins to; 0 = default port
+	altPorts          []int
+	acceptedPorts     map[int]bool // cache of googleAcceptsPort results
 	onLoginSuccess    func(profile *UserProfile)
 	mu                sync.RWMutex
 }
@@ -75,11 +84,13 @@ func NewService(port int) *Service {
 	redirectURI := fmt.Sprintf("http://localhost:%d/api/auth/google/callback", port)
 
 	s := &Service{
-		port:         port,
-		clientID:     clientID,
-		clientSecret: clientSecret,
-		redirectURI:  redirectURI,
-		states:       make(map[string]time.Time),
+		port:          port,
+		clientID:      clientID,
+		clientSecret:  clientSecret,
+		redirectURI:   redirectURI,
+		states:        make(map[string]pendingState),
+		altPorts:      defaultAltPorts,
+		acceptedPorts: map[int]bool{},
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
@@ -144,6 +155,7 @@ func (s *Service) StartCallbackServer() error {
 	}
 	s.callbackServer = srv
 	s.handoffPort = privateLn.Addr().(*net.TCPAddr).Port
+	s.directPort = 0
 	s.callbackTimer = time.AfterFunc(callbackServerTTL, s.StopCallbackServer)
 	s.mu.Unlock()
 
@@ -154,15 +166,85 @@ func (s *Service) StartCallbackServer() error {
 	}
 	go serve(privateLn)
 
-	// The shared port is usually free. If another VetroLog process (e.g. the
-	// VS Code extension's daemon) holds it, that process forwards the browser
-	// to the private port instead.
-	if sharedLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port)); err == nil {
-		go serve(sharedLn)
-	} else {
-		log.Printf("[Auth] Port %d is in use; the sign-in will be forwarded to port %d", s.port, s.handoffPort)
+	// Have Google redirect straight to this process, so the sign-in does not
+	// depend on any other program. Use the default port if it is free;
+	// otherwise (e.g. the VS Code extension's daemon, possibly an older
+	// version, holds it) the first free alternative port that the OAuth
+	// client accepts as a redirect.
+	if ln, port := s.listenDirect(); ln != nil {
+		s.mu.Lock()
+		s.directPort = port
+		s.mu.Unlock()
+		go serve(ln)
+		return nil
 	}
+
+	// Last resort: redirect to the default port; the VetroLog process there
+	// forwards the browser to the private port (see handoff.go).
+	log.Printf("[Auth] Port %d is in use and no alternative callback port is available; relying on forwarding to port %d", s.port, s.handoffPort)
 	return nil
+}
+
+// defaultAltPorts are tried when the default callback port is taken. Each must
+// be registered as a redirect URI (http://localhost:<port>/api/auth/google/callback)
+// on the OAuth client; unregistered ones are detected and skipped.
+var defaultAltPorts = []int{8788, 8789}
+
+// listenDirect binds the default callback port, or else the first free
+// alternative port that Google accepts for this client.
+func (s *Service) listenDirect() (net.Listener, int) {
+	if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port)); err == nil {
+		return ln, s.port
+	}
+	for _, p := range s.altPorts {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			continue
+		}
+		if s.googleAcceptsPort(p) {
+			return ln, p
+		}
+		_ = ln.Close()
+	}
+	return nil, 0
+}
+
+// googleAcceptsPort asks Google's authorization endpoint whether this OAuth
+// client accepts http://localhost:<port>/... as a redirect URI. Google answers
+// an unregistered redirect with a redirect to its error page; a registered
+// one goes on to the account chooser. Anything unexpected counts as "no", so
+// sign-in never sends the user to a redirect_uri_mismatch page.
+func (s *Service) googleAcceptsPort(port int) bool {
+	s.mu.RLock()
+	accepted, known := s.acceptedPorts[port]
+	clientID := s.clientID
+	s.mu.RUnlock()
+	if known {
+		return accepted
+	}
+
+	params := url.Values{}
+	params.Set("client_id", clientID)
+	params.Set("redirect_uri", fmt.Sprintf("http://localhost:%d/api/auth/google/callback", port))
+	params.Set("response_type", "code")
+	params.Set("scope", "openid email profile")
+	params.Set("state", "port-check")
+	client := &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	accepted = false
+	if resp, err := client.Get(googleAuthEndpoint + "?" + params.Encode()); err == nil {
+		loc := resp.Header.Get("Location")
+		resp.Body.Close()
+		accepted = resp.StatusCode == http.StatusFound && loc != "" &&
+			!strings.Contains(loc, "/oauth/error") && !strings.Contains(loc, "authError")
+	}
+
+	s.mu.Lock()
+	s.acceptedPorts[port] = accepted
+	s.mu.Unlock()
+	return accepted
 }
 
 // StopCallbackServer shuts down the callback listeners and frees the ports.
@@ -171,6 +253,7 @@ func (s *Service) StopCallbackServer() {
 	srv := s.callbackServer
 	s.callbackServer = nil
 	s.handoffPort = 0
+	s.directPort = 0
 	if s.callbackTimer != nil {
 		s.callbackTimer.Stop()
 		s.callbackTimer = nil
@@ -258,6 +341,14 @@ func (s *Service) SetCustomSessionFileForTest(path string) {
 	s.customSessionFile = path
 }
 
+// SetAltPortsForTest replaces the alternative callback ports, so tests in
+// other packages never bind real ports or contact Google.
+func (s *Service) SetAltPortsForTest(ports []int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.altPorts = ports
+}
+
 // IsConfigured returns true if Google OAuth credentials are set
 func (s *Service) IsConfigured() bool {
 	s.mu.RLock()
@@ -305,12 +396,16 @@ func (s *Service) GenerateAuthURL() (string, string, error) {
 
 	// Clean up stale states (> 10 minutes)
 	now := time.Now()
-	for k, t := range s.states {
-		if now.Sub(t) > 10*time.Minute {
+	for k, p := range s.states {
+		if now.Sub(p.createdAt) > 10*time.Minute {
 			delete(s.states, k)
 		}
 	}
-	s.states[state] = now
+	redirectURI := s.redirectURI
+	if s.directPort != 0 {
+		redirectURI = fmt.Sprintf("http://localhost:%d/api/auth/google/callback", s.directPort)
+	}
+	s.states[state] = pendingState{createdAt: now, redirectURI: redirectURI}
 
 	// Record where this process receives the callback, so whichever VetroLog
 	// process gets Google's redirect can forward the browser here.
@@ -322,7 +417,7 @@ func (s *Service) GenerateAuthURL() (string, string, error) {
 
 	params := url.Values{}
 	params.Set("client_id", s.clientID)
-	params.Set("redirect_uri", s.redirectURI)
+	params.Set("redirect_uri", redirectURI)
 	params.Set("response_type", "code")
 	params.Set("scope", "openid email profile")
 	params.Set("state", state)
@@ -337,8 +432,8 @@ func (s *Service) GenerateAuthURL() (string, string, error) {
 func (s *Service) HandleCallback(code string, state string) (*UserProfile, error) {
 	s.mu.Lock()
 	// Validate and delete state token
-	createdAt, exists := s.states[state]
-	if !exists || time.Since(createdAt) > 10*time.Minute {
+	pending, exists := s.states[state]
+	if !exists || time.Since(pending.createdAt) > 10*time.Minute {
 		s.mu.Unlock()
 		return nil, ErrInvalidState
 	}
@@ -346,7 +441,8 @@ func (s *Service) HandleCallback(code string, state string) (*UserProfile, error
 	s.removePendingLocked(state)
 	clientID := s.clientID
 	clientSecret := s.clientSecret
-	redirectURI := s.redirectURI
+	// The token request must repeat the redirect URI this sign-in used.
+	redirectURI := pending.redirectURI
 	s.mu.Unlock()
 
 	// 1. Exchange code for access token
