@@ -164,3 +164,24 @@ func TestAuthAndTelemetryEndpoints(t *testing.T) {
 	}
 }
 
+
+// A callback for a sign-in started by another VetroLog process (e.g. the
+// desktop app while this daemon holds port 8787) explains the cause.
+func TestOAuthCallbackForeignStateExplainsCause(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var emptyAssets embed.FS
+	srv := NewServer(emptyAssets, "127.0.0.1", 8787, "test-secret-token-12345")
+	mux := http.NewServeMux()
+	srv.registerAPIRoutes(mux)
+	handler := enableCORS(srv.authMiddleware(mux))
+
+	req := httptest.NewRequest("GET", "/api/auth/google/callback?code=x&state=issued-by-desktop-app", nil)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
+	}
+	if body := w.Body.String(); !strings.Contains(body, auth.InvalidStateHelp[:40]) || strings.Contains(body, "invalid or expired oauth state token") {
+		t.Fatalf("callback page does not explain the cause:\n%s", body)
+	}
+}

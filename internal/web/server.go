@@ -190,7 +190,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		}
 		profile, err := s.authService.HandleCallback(code, state)
 		if err != nil {
-			http.Error(w, "Authentication failed: "+err.Error(), http.StatusUnauthorized)
+			auth.WriteFailurePage(w, err)
 			return
 		}
 
