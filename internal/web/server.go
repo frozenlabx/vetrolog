@@ -182,15 +182,10 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 
 	// Callback: Google OAuth redirect landing page
 	mux.HandleFunc("/api/auth/google/callback", func(w http.ResponseWriter, r *http.Request) {
-		code := r.URL.Query().Get("code")
-		state := r.URL.Query().Get("state")
-		if code == "" || state == "" {
-			http.Error(w, "Missing authorization code or state parameter", http.StatusBadRequest)
-			return
-		}
-		profile, err := s.authService.HandleCallback(code, state)
-		if err != nil {
-			auth.WriteFailurePage(w, err)
+		// Completes sign-ins started here, and forwards the browser to the
+		// VetroLog process that started any other one (e.g. the desktop app).
+		profile, handled := s.authService.CompleteCallback(w, r)
+		if handled {
 			return
 		}
 

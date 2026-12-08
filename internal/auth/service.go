@@ -31,15 +31,12 @@ var (
 // sign-in. It matches the lifetime of a state token.
 const callbackServerTTL = 10 * time.Minute
 
-// ErrInvalidState is returned when a callback carries a state token this
-// instance did not issue (or one that expired). The usual cause is a sign-in
-// started in a different VetroLog process that shares the callback port.
+// ErrInvalidState is returned when a callback carries a state token no
+// running VetroLog process issued, or one that expired or was already used.
 var ErrInvalidState = errors.New("invalid or expired oauth state token")
 
 // InvalidStateHelp explains ErrInvalidState to the user on the callback page.
-const InvalidStateHelp = "This sign-in link was not started by the VetroLog instance that received it, or it expired. " +
-	"If you use both the VetroLog desktop app and the VS Code extension, they share port 8787: " +
-	"start sign-in again from the one you want to use. Signing in from either one signs in both."
+const InvalidStateHelp = "This sign-in link has expired or was already used. Please sign in again from VetroLog."
 
 // Service coordinates Google OAuth 2.0 flow and local user session persistence
 type Service struct {
@@ -53,6 +50,7 @@ type Service struct {
 	httpClient        *http.Client
 	callbackServer    *http.Server
 	callbackTimer     *time.Timer
+	handoffPort       int // private port of the running callback server; 0 if none
 	onLoginSuccess    func(profile *UserProfile)
 	mu                sync.RWMutex
 }
@@ -99,11 +97,12 @@ func (s *Service) SetOnLoginSuccess(fn func(profile *UserProfile)) {
 	s.onLoginSuccess = fn
 }
 
-// StartCallbackServer listens on 127.0.0.1:port for the Google OAuth callback
-// of a sign-in. The port is bound before returning, so a port that is already
-// taken (for example by the VS Code extension's VetroLog daemon) is reported
-// instead of sending the browser to the wrong process. The listener closes
-// after a successful sign-in, or after callbackServerTTL.
+// StartCallbackServer starts receiving the Google OAuth callback for a
+// desktop sign-in. It always listens on a private loopback port, recorded for
+// each sign-in so another VetroLog process that receives Google's redirect on
+// the shared port can forward the browser here, and also on the shared port
+// itself when it is free. It stops after a successful sign-in, or after
+// callbackServerTTL.
 func (s *Service) StartCallbackServer() error {
 	s.mu.Lock()
 	if s.callbackServer != nil {
@@ -117,16 +116,8 @@ func (s *Service) StartCallbackServer() error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/auth/google/callback", func(w http.ResponseWriter, r *http.Request) {
-		code := r.URL.Query().Get("code")
-		state := r.URL.Query().Get("state")
-		if code == "" || state == "" {
-			http.Error(w, "Missing authorization code or state parameter", http.StatusBadRequest)
-			return
-		}
-
-		profile, err := s.HandleCallback(code, state)
-		if err != nil {
-			WriteFailurePage(w, err)
+		profile, handled := s.CompleteCallback(w, r)
+		if handled {
 			return
 		}
 
@@ -136,10 +127,70 @@ func (s *Service) StartCallbackServer() error {
 		if onSuccess != nil {
 			onSuccess(profile)
 		}
+		WriteSuccessPage(w)
 
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`<!DOCTYPE html>
+		// Signed in: free the ports.
+		go s.StopCallbackServer()
+	})
+
+	privateLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("failed to start the sign-in listener: %w", err)
+	}
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	s.callbackServer = srv
+	s.handoffPort = privateLn.Addr().(*net.TCPAddr).Port
+	s.callbackTimer = time.AfterFunc(callbackServerTTL, s.StopCallbackServer)
+	s.mu.Unlock()
+
+	serve := func(ln net.Listener) {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("[Auth] Callback server error: %v", err)
+		}
+	}
+	go serve(privateLn)
+
+	// The shared port is usually free. If another VetroLog process (e.g. the
+	// VS Code extension's daemon) holds it, that process forwards the browser
+	// to the private port instead.
+	if sharedLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port)); err == nil {
+		go serve(sharedLn)
+	} else {
+		log.Printf("[Auth] Port %d is in use; the sign-in will be forwarded to port %d", s.port, s.handoffPort)
+	}
+	return nil
+}
+
+// StopCallbackServer shuts down the callback listeners and frees the ports.
+func (s *Service) StopCallbackServer() {
+	s.mu.Lock()
+	srv := s.callbackServer
+	s.callbackServer = nil
+	s.handoffPort = 0
+	if s.callbackTimer != nil {
+		s.callbackTimer.Stop()
+		s.callbackTimer = nil
+	}
+	s.mu.Unlock()
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}
+}
+
+// WriteSuccessPage renders the browser page shown after signing in.
+func WriteSuccessPage(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(successPageHTML))
+}
+
+const successPageHTML = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
@@ -167,66 +218,25 @@ func (s *Service) StartCallbackServer() error {
     setTimeout(() => { try { window.close(); } catch(e){} }, 2000);
   </script>
 </body>
-</html>`))
-
-		// Signed in: free the port (e.g. for the VS Code extension's daemon).
-		go s.StopCallbackServer()
-	})
-
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port))
-	if err != nil {
-		s.mu.Unlock()
-		return fmt.Errorf("port %d is already in use, most likely by VetroLog running in VS Code or in web mode. "+
-			"Sign in from there (it signs in this app too), or close it and try again: %w", s.port, err)
-	}
-
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	s.callbackServer = srv
-	s.callbackTimer = time.AfterFunc(callbackServerTTL, s.StopCallbackServer)
-	s.mu.Unlock()
-
-	go func() {
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			log.Printf("[Auth] Callback server error: %v", err)
-		}
-	}()
-
-	return nil
-}
-
-// StopCallbackServer gracefully shuts down the callback HTTP listener and
-// frees the port.
-func (s *Service) StopCallbackServer() {
-	s.mu.Lock()
-	srv := s.callbackServer
-	s.callbackServer = nil
-	if s.callbackTimer != nil {
-		s.callbackTimer.Stop()
-		s.callbackTimer = nil
-	}
-	s.mu.Unlock()
-	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-	}
-}
+</html>`
 
 // WriteFailurePage renders the browser page shown when a sign-in callback fails.
 func WriteFailurePage(w http.ResponseWriter, err error) {
-	msg := err.Error()
+	msg := "Something went wrong while signing in. Please try again from VetroLog."
 	if errors.Is(err, ErrInvalidState) {
 		msg = InvalidStateHelp
 	}
+	log.Printf("[Auth] Sign-in failed: %v", err)
+	writeResultPage(w, http.StatusUnauthorized, "Sign-in failed", msg)
+}
+
+func writeResultPage(w http.ResponseWriter, status int, title, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusUnauthorized)
-	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>VetroLog — Sign-in failed</title></head>`+
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>VetroLog — %s</title></head>`+
 		`<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0B0F19;color:#F1F5F9;text-align:center;padding:50px;">`+
-		`<h2 style="color:#F87171">Sign-in failed</h2><p style="max-width:520px;margin:0 auto;color:#94A3B8;line-height:1.5">%s</p></body></html>`,
-		html.EscapeString(msg))
+		`<h2>%s</h2><p style="max-width:520px;margin:0 auto;color:#94A3B8;line-height:1.5">%s</p></body></html>`,
+		html.EscapeString(title), html.EscapeString(title), html.EscapeString(msg))
 }
 
 // SaveSessionForTest forces saving a user profile for isolated testing
@@ -302,6 +312,14 @@ func (s *Service) GenerateAuthURL() (string, string, error) {
 	}
 	s.states[state] = now
 
+	// Record where this process receives the callback, so whichever VetroLog
+	// process gets Google's redirect can forward the browser here.
+	callbackPort := s.port
+	if s.handoffPort != 0 {
+		callbackPort = s.handoffPort
+	}
+	s.registerPendingLocked(state, callbackPort)
+
 	params := url.Values{}
 	params.Set("client_id", s.clientID)
 	params.Set("redirect_uri", s.redirectURI)
@@ -325,6 +343,7 @@ func (s *Service) HandleCallback(code string, state string) (*UserProfile, error
 		return nil, ErrInvalidState
 	}
 	delete(s.states, state)
+	s.removePendingLocked(state)
 	clientID := s.clientID
 	clientSecret := s.clientSecret
 	redirectURI := s.redirectURI

@@ -4,6 +4,7 @@ import (
 	"embed"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -164,24 +165,46 @@ func TestAuthAndTelemetryEndpoints(t *testing.T) {
 	}
 }
 
-
-// A callback for a sign-in started by another VetroLog process (e.g. the
-// desktop app while this daemon holds port 8787) explains the cause.
-func TestOAuthCallbackForeignStateExplainsCause(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+// The daemon (this web server, as started by the VS Code extension) receives
+// Google's redirect for a sign-in the desktop app started, and must forward
+// the browser to the desktop app instead of failing.
+func TestOAuthCallbackForwardsDesktopSignIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // shared ~/.vetrolog for both "processes"
 	var emptyAssets embed.FS
-	srv := NewServer(emptyAssets, "127.0.0.1", 8787, "test-secret-token-12345")
+	daemon := NewServer(emptyAssets, "127.0.0.1", 8787, "test-secret-token-12345")
 	mux := http.NewServeMux()
-	srv.registerAPIRoutes(mux)
-	handler := enableCORS(srv.authMiddleware(mux))
+	daemon.registerAPIRoutes(mux)
+	handler := enableCORS(daemon.authMiddleware(mux))
 
-	req := httptest.NewRequest("GET", "/api/auth/google/callback?code=x&state=issued-by-desktop-app", nil)
+	t.Setenv("VETROLOG_GOOGLE_CLIENT_ID", "test-client")
+	t.Setenv("VETROLOG_GOOGLE_CLIENT_SECRET", "test-secret")
+	desktop := auth.NewService(8787)
+	if err := desktop.StartCallbackServer(); err != nil {
+		t.Fatal(err)
+	}
+	defer desktop.StopCallbackServer()
+	_, state, err := desktop.GenerateAuthURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("GET", "/api/auth/google/callback?code=abc&state="+state, nil)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", w.Code)
+	if w.Code != http.StatusFound {
+		t.Fatalf("status = %d, want a redirect to the desktop app:\n%s", w.Code, w.Body.String())
 	}
-	if body := w.Body.String(); !strings.Contains(body, auth.InvalidStateHelp[:40]) || strings.Contains(body, "invalid or expired oauth state token") {
-		t.Fatalf("callback page does not explain the cause:\n%s", body)
+	loc, err := url.Parse(w.Header().Get("Location"))
+	if err != nil || loc.Hostname() != "127.0.0.1" || loc.Path != "/api/auth/google/callback" ||
+		loc.Query().Get("code") != "abc" || loc.Query().Get("state") != state {
+		t.Fatalf("Location = %q", w.Header().Get("Location"))
+	}
+
+	// A state no VetroLog process issued still gets a plain failure page.
+	req = httptest.NewRequest("GET", "/api/auth/google/callback?code=x&state=unknown", nil)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), auth.InvalidStateHelp[:30]) {
+		t.Fatalf("unknown state = %d %s", w.Code, w.Body.String())
 	}
 }

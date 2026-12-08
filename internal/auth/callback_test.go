@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -46,61 +48,172 @@ func isolatedService(t *testing.T, port int, sessionFile string) *Service {
 	return s
 }
 
-func TestStartCallbackServerReportsBusyPort(t *testing.T) {
-	// Something else (here: a stand-in for the VS Code daemon) holds the port.
+// daemonOn runs a stand-in for the VS Code extension's VetroLog daemon on
+// port: it serves the shared callback route with CompleteCallback, like
+// internal/web does. It has no Google credentials, as with a local build.
+func daemonOn(t *testing.T, port int, sessionFile string) *Service {
+	t.Helper()
+	t.Setenv("VETROLOG_GOOGLE_CLIENT_ID", "")
+	t.Setenv("VETROLOG_GOOGLE_CLIENT_SECRET", "")
+	d := NewService(port)
+	d.SetCustomSessionFileForTest(sessionFile)
+
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/auth/google/callback", func(w http.ResponseWriter, r *http.Request) {
+		if _, handled := d.CompleteCallback(w, r); !handled {
+			WriteSuccessPage(w)
+		}
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return d
+}
+
+// browserGet follows redirects like a browser and returns the final page.
+func browserGet(t *testing.T, rawURL string) (int, string, []string) {
+	t.Helper()
+	var hops []string
+	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		hops = append(hops, req.URL.Host)
+		if len(via) > 5 {
+			return fmt.Errorf("redirect loop")
+		}
+		return nil
+	}}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		t.Fatalf("GET %s: %v", rawURL, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body), hops
+}
+
+func TestDesktopSignInWorksWhileDaemonHoldsSharedPort(t *testing.T) {
+	tokenRequests := fakeGoogle(t)
+	session := filepath.Join(t.TempDir(), "session.json")
+	port := freePort(t)
+	daemonOn(t, port, session) // the VS Code daemon owns the shared port
+
+	desktop := isolatedService(t, port, session)
+	if err := desktop.StartCallbackServer(); err != nil {
+		t.Fatalf("StartCallbackServer with the shared port busy: %v", err)
+	}
+	defer desktop.StopCallbackServer()
+	authURL, state, err := desktop.GenerateAuthURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(authURL)
+	redirectURI := u.Query().Get("redirect_uri")
+	if want := fmt.Sprintf("http://localhost:%d/api/auth/google/callback", port); redirectURI != want {
+		t.Fatalf("redirect_uri = %q, want %q", redirectURI, want)
+	}
+
+	// Google sends the browser to the shared port, i.e. to the daemon.
+	status, body, hops := browserGet(t, fmt.Sprintf("http://127.0.0.1:%d/api/auth/google/callback?code=good-code&state=%s&scope=email", port, state))
+	if status != http.StatusOK || !strings.Contains(body, "Signed In Successfully") {
+		t.Fatalf("browser ended on %d:\n%s", status, body)
+	}
+	if len(hops) != 1 {
+		t.Fatalf("redirects = %v, want exactly one hop to the desktop app", hops)
+	}
+	if st := desktop.GetStatus(); !st.IsAuthenticated || st.User.Email != "user@example.com" {
+		t.Fatalf("desktop status = %+v, want signed in", st)
+	}
+	if got := tokenRequests(); len(got) != 1 || got[0] != redirectURI {
+		t.Fatalf("token exchanges = %v, want one, by the desktop app, with redirect_uri %q", got, redirectURI)
+	}
+
+	// The record is gone: replaying the same callback cannot sign in again.
+	status, body, _ = browserGet(t, fmt.Sprintf("http://127.0.0.1:%d/api/auth/google/callback?code=good-code&state=%s", port, state))
+	if status == http.StatusOK || !strings.Contains(body, "expired or was already used") {
+		t.Fatalf("replayed callback = %d %s", status, body)
+	}
+}
+
+func TestDesktopSignInCancelledWhileDaemonHoldsSharedPort(t *testing.T) {
+	session := filepath.Join(t.TempDir(), "session.json")
+	port := freePort(t)
+	daemonOn(t, port, session)
+	desktop := isolatedService(t, port, session)
+	if err := desktop.StartCallbackServer(); err != nil {
+		t.Fatal(err)
+	}
+	defer desktop.StopCallbackServer()
+	_, state, _ := desktop.GenerateAuthURL()
+
+	status, body, hops := browserGet(t, fmt.Sprintf("http://127.0.0.1:%d/api/auth/google/callback?error=access_denied&state=%s", port, state))
+	if status != http.StatusOK || !strings.Contains(body, "Sign-in cancelled") || len(hops) != 1 {
+		t.Fatalf("cancel = %d hops=%v %s", status, hops, body)
+	}
+	if desktop.ownsState(state) {
+		t.Error("cancelled state still accepted by the desktop app")
+	}
+}
+
+func TestUnknownStateIsNotForwarded(t *testing.T) {
+	session := filepath.Join(t.TempDir(), "session.json")
+	port := freePort(t)
+	d := daemonOn(t, port, session)
+
+	// A record that points back at the daemon itself must not loop.
+	d.mu.Lock()
+	d.registerPendingLocked(strings.Repeat("a", 32), port)
+	d.mu.Unlock()
+
+	// A well-formed record outside the pending directory must never be read
+	// through a crafted state such as "../planted".
+	planted := fmt.Sprintf(`{"port":%d,"createdAt":%q}`, freePort(t), time.Now().Format(time.RFC3339Nano))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(session), "planted.json"), []byte(planted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, state := range []string{"nope", "../planted", strings.Repeat("b", 32), strings.Repeat("a", 32)} {
+		status, body, hops := browserGet(t, fmt.Sprintf("http://127.0.0.1:%d/api/auth/google/callback?code=x&state=%s", port, url.QueryEscape(state)))
+		if status != http.StatusUnauthorized || !strings.Contains(body, "Sign-in failed") || len(hops) > 1 {
+			t.Errorf("state %q: %d hops=%v", state, status, hops)
+		}
+	}
+}
+
+func TestStartCallbackServerSucceedsWithSharedPortBusy(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := busy.Addr().(*net.TCPAddr).Port
-	s := isolatedService(t, port, filepath.Join(t.TempDir(), "session.json"))
-
-	err = s.StartCallbackServer()
-	if err == nil || !strings.Contains(err.Error(), "already in use") {
-		t.Fatalf("StartCallbackServer on a busy port = %v, want an 'already in use' error", err)
-	}
-
-	// Once the port is free, a retry must actually listen (no stale state).
-	busy.Close()
+	defer busy.Close()
+	s := isolatedService(t, busy.Addr().(*net.TCPAddr).Port, filepath.Join(t.TempDir(), "session.json"))
 	if err := s.StartCallbackServer(); err != nil {
-		t.Fatalf("StartCallbackServer after the port freed: %v", err)
+		t.Fatalf("StartCallbackServer = %v, want success via the private port", err)
 	}
-	defer s.StopCallbackServer()
-	if portFree(port) {
-		t.Fatal("callback server reported success but is not listening")
+	private := s.handoffPort
+	if private == 0 || portFree(private) {
+		t.Fatal("private callback port not listening")
 	}
-}
-
-func TestCallbackForForeignStateExplainsCause(t *testing.T) {
-	port := freePort(t)
-	s := isolatedService(t, port, filepath.Join(t.TempDir(), "session.json"))
-	if err := s.StartCallbackServer(); err != nil {
-		t.Fatal(err)
-	}
-	defer s.StopCallbackServer()
-
-	// A state issued by another VetroLog process is unknown here.
-	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/auth/google/callback?code=x&state=issued-elsewhere", port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(body), "VS Code extension") {
-		t.Fatalf("callback = %d %s, want 401 with the explanation", resp.StatusCode, body)
-	}
-	if portFree(port) {
-		t.Fatal("listener closed after a failed callback; the user could not retry")
+	s.StopCallbackServer()
+	if !portFree(private) {
+		t.Fatal("private port still held after StopCallbackServer")
 	}
 }
 
 // fakeGoogle serves the token and userinfo endpoints.
-func fakeGoogle(t *testing.T) {
+func fakeGoogle(t *testing.T) (tokenRequests func() []string) {
 	t.Helper()
+	var mu sync.Mutex
+	var redirects []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
 			_ = r.ParseForm()
+			mu.Lock()
+			redirects = append(redirects, r.Form.Get("redirect_uri"))
+			mu.Unlock()
 			if r.Form.Get("code") != "good-code" {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 				return
@@ -114,6 +227,11 @@ func fakeGoogle(t *testing.T) {
 	oldTok, oldInfo := googleTokenEndpoint, googleUserInfoEndpoint
 	googleTokenEndpoint, googleUserInfoEndpoint = srv.URL+"/token", srv.URL+"/userinfo"
 	t.Cleanup(func() { googleTokenEndpoint, googleUserInfoEndpoint = oldTok, oldInfo })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), redirects...)
+	}
 }
 
 func TestDesktopSignInCompletesAndFreesPort(t *testing.T) {
