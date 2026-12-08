@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +46,6 @@ func isolatedService(t *testing.T, port int, sessionFile string) *Service {
 	t.Setenv("VETROLOG_GOOGLE_CLIENT_SECRET", "test-secret")
 	s := NewService(port)
 	s.SetCustomSessionFileForTest(sessionFile)
-	s.altPorts = nil // tests opt in to alternative ports explicitly
 	return s
 }
 
@@ -204,22 +204,12 @@ func TestStartCallbackServerSucceedsWithSharedPortBusy(t *testing.T) {
 }
 
 // fakeGoogle serves the token and userinfo endpoints.
-func fakeGoogle(t *testing.T, acceptedRedirectPorts ...int) (tokenRequests func() []string) {
+func fakeGoogle(t *testing.T) (tokenRequests func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var redirects []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/auth":
-			// Like Google: unregistered redirect URIs go to the error page.
-			ru, _ := url.Parse(r.URL.Query().Get("redirect_uri"))
-			for _, p := range acceptedRedirectPorts {
-				if ru != nil && ru.Port() == fmt.Sprint(p) {
-					http.Redirect(w, r, "https://accounts.google.com/v3/signin/identifier?x=1", http.StatusFound)
-					return
-				}
-			}
-			http.Redirect(w, r, "https://accounts.google.com/signin/oauth/error?authError=redirect_uri_mismatch", http.StatusFound)
 		case "/token":
 			_ = r.ParseForm()
 			mu.Lock()
@@ -235,9 +225,9 @@ func fakeGoogle(t *testing.T, acceptedRedirectPorts ...int) (tokenRequests func(
 		}
 	}))
 	t.Cleanup(srv.Close)
-	oldAuth, oldTok, oldInfo := googleAuthEndpoint, googleTokenEndpoint, googleUserInfoEndpoint
-	googleAuthEndpoint, googleTokenEndpoint, googleUserInfoEndpoint = srv.URL+"/auth", srv.URL+"/token", srv.URL+"/userinfo"
-	t.Cleanup(func() { googleAuthEndpoint, googleTokenEndpoint, googleUserInfoEndpoint = oldAuth, oldTok, oldInfo })
+	oldTok, oldInfo := googleTokenEndpoint, googleUserInfoEndpoint
+	googleTokenEndpoint, googleUserInfoEndpoint = srv.URL+"/token", srv.URL+"/userinfo"
+	t.Cleanup(func() { googleTokenEndpoint, googleUserInfoEndpoint = oldTok, oldInfo })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -325,17 +315,17 @@ func oldDaemonOn(t *testing.T, port int) (hits func() int) {
 }
 
 // The reported bug: the VS Code extension runs an older VetroLog on the
-// default port, which cannot forward. The desktop app must still sign in.
-func TestDesktopSignInWorksWhileOldDaemonHoldsDefaultPort(t *testing.T) {
-	alt := freePort(t)
-	tokenRequests := fakeGoogle(t, alt) // the OAuth client accepts the alternative port
+// default port, which cannot forward. With a "Desktop app" OAuth client the
+// desktop app has Google redirect straight to its own private port, so it
+// signs in whatever holds the default port.
+func TestDesktopClientSignsInWhileOldDaemonHoldsDefaultPort(t *testing.T) {
+	tokenRequests := fakeGoogle(t)
 	session := filepath.Join(t.TempDir(), "session.json")
 	defaultPort := freePort(t)
 	oldDaemonHits := oldDaemonOn(t, defaultPort)
 
+	t.Setenv("VETROLOG_GOOGLE_CLIENT_TYPE", "Desktop")
 	desktop := isolatedService(t, defaultPort, session)
-	unregistered := freePort(t)
-	desktop.altPorts = []int{unregistered, alt} // the first one is not registered with Google
 	if err := desktop.StartCallbackServer(); err != nil {
 		t.Fatal(err)
 	}
@@ -346,73 +336,56 @@ func TestDesktopSignInWorksWhileOldDaemonHoldsDefaultPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, _ := url.Parse(authURL)
-	redirectURI := u.Query().Get("redirect_uri")
-	if want := fmt.Sprintf("http://localhost:%d/api/auth/google/callback", alt); redirectURI != want {
-		t.Fatalf("redirect_uri = %q, want the registered alternative port %q", redirectURI, want)
+	redirect, _ := url.Parse(u.Query().Get("redirect_uri"))
+	if redirect == nil || redirect.Scheme != "http" || redirect.Hostname() != "127.0.0.1" ||
+		redirect.Port() == fmt.Sprint(defaultPort) || redirect.Path != "/api/auth/google/callback" {
+		t.Fatalf("redirect_uri = %q, want this process's own loopback port", u.Query().Get("redirect_uri"))
 	}
 
-	// Google redirects the browser to redirect_uri (localhost, as Google does).
-	status, body, hops := browserGet(t, fmt.Sprintf("%s?code=good-code&state=%s&iss=https://accounts.google.com&prompt=none", redirectURI, state))
+	// Google redirects the browser to redirect_uri.
+	status, body, hops := browserGet(t, redirect.String()+"?code=good-code&state="+state+"&iss=https://accounts.google.com&prompt=none")
 	if status != http.StatusOK || !strings.Contains(body, "Signed In Successfully") || len(hops) != 0 {
 		t.Fatalf("browser ended on %d (hops %v):\n%s", status, hops, body)
 	}
 	if !desktop.GetStatus().IsAuthenticated {
 		t.Fatal("desktop app not signed in")
 	}
-	if got := tokenRequests(); len(got) != 1 || got[0] != redirectURI {
-		t.Fatalf("token exchanges = %v, want one with redirect_uri %q", got, redirectURI)
+	if got := tokenRequests(); len(got) != 1 || got[0] != redirect.String() {
+		t.Fatalf("token exchanges = %v, want one with redirect_uri %q", got, redirect.String())
 	}
 	if n := oldDaemonHits(); n != 0 {
 		t.Fatalf("old daemon received %d requests; the sign-in must not touch it", n)
 	}
+	port, _ := strconv.Atoi(redirect.Port())
 	deadline := time.Now().Add(5 * time.Second)
-	for !portFree(alt) {
+	for !portFree(port) {
 		if time.Now().After(deadline) {
-			t.Fatal("alternative port still held after sign-in")
+			t.Fatal("callback port still held after sign-in")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// If no alternative port is registered with Google, the desktop app never
-// sends the user to a redirect_uri_mismatch page: it keeps the default
-// redirect, and a current daemon on that port forwards the browser.
-func TestUnregisteredAltPortsFallBackToForwarding(t *testing.T) {
-	fakeGoogle(t) // no alternative port is registered
+// A "Web application" client accepts only its registered redirect URI, so
+// whatever holds the default port, the app must never send Google another
+// one (that ends on Google's redirect_uri_mismatch page).
+func TestWebClientOnlyUsesRegisteredRedirect(t *testing.T) {
+	fakeGoogle(t)
 	session := filepath.Join(t.TempDir(), "session.json")
 	defaultPort := freePort(t)
-	daemonOn(t, defaultPort, session)
+	oldDaemonOn(t, defaultPort)
 
 	desktop := isolatedService(t, defaultPort, session)
-	desktop.altPorts = []int{freePort(t)}
 	if err := desktop.StartCallbackServer(); err != nil {
 		t.Fatal(err)
 	}
 	defer desktop.StopCallbackServer()
-	authURL, state, _ := desktop.GenerateAuthURL()
+	authURL, _, err := desktop.GenerateAuthURL()
+	if err != nil {
+		t.Fatal(err)
+	}
 	u, _ := url.Parse(authURL)
 	if want := fmt.Sprintf("http://localhost:%d/api/auth/google/callback", defaultPort); u.Query().Get("redirect_uri") != want {
-		t.Fatalf("redirect_uri = %q, want the default %q", u.Query().Get("redirect_uri"), want)
-	}
-	status, body, _ := browserGet(t, fmt.Sprintf("http://localhost:%d/api/auth/google/callback?code=good-code&state=%s", defaultPort, state))
-	if status != http.StatusOK || !strings.Contains(body, "Signed In Successfully") || !desktop.GetStatus().IsAuthenticated {
-		t.Fatalf("fallback sign-in failed: %d\n%s", status, body)
-	}
-}
-
-func TestGoogleAcceptsPortIsCachedAndStrict(t *testing.T) {
-	ok := freePort(t)
-	fakeGoogle(t, ok)
-	s := isolatedService(t, freePort(t), filepath.Join(t.TempDir(), "session.json"))
-	if !s.googleAcceptsPort(ok) || s.googleAcceptsPort(ok+1) {
-		t.Fatal("port acceptance misreported")
-	}
-	// An unreachable endpoint counts as "not accepted".
-	googleAuthEndpoint = "http://127.0.0.1:1/auth"
-	if s.googleAcceptsPort(ok + 2) {
-		t.Fatal("unreachable Google treated as accepting the port")
-	}
-	if !s.googleAcceptsPort(ok) {
-		t.Fatal("cached result lost")
+		t.Fatalf("redirect_uri = %q, want the registered %q", u.Query().Get("redirect_uri"), want)
 	}
 }
