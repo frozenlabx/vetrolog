@@ -23,9 +23,10 @@ func (a *App) Startup(ctx context.Context) {
 	// Start mDNS ZeroConf discovery advertisement for local Wi-Fi mobile clients
 	a.mdns = discovery.NewMDNSService(a.config.WSPort)
 
-	// The OAuth callback listener on port 8787 is started only while a Google
-	// sign-in is in progress (StartGoogleLogin), so the app does not hold the
-	// port the VS Code extension's daemon uses.
+	// Start local OAuth callback server on port 8787 for Google Sign-In
+	if a.authService != nil && a.authService.IsConfigured() {
+		_ = a.authService.StartCallbackServer()
+	}
 }
 
 // DomReady is called after the frontend DOM has been loaded

@@ -27,10 +27,6 @@ export interface AuthState {
   clearError: () => void;
 }
 
-// Keep checking for a completed sign-in for 5 minutes (every 1.5 s): choosing
-// an account, typing a password or 2-step verification can take a while.
-const SIGN_IN_POLL_ATTEMPTS = 200;
-
 export const useAuthStore = create<AuthState>((set, get) => ({
   isAuthenticated: false,
   user: null,
@@ -88,7 +84,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         pollTimer = setInterval(async () => {
           attempts++;
           await get().checkAuthStatus();
-          if (get().isAuthenticated || attempts > SIGN_IN_POLL_ATTEMPTS) {
+          if (get().isAuthenticated || attempts > 60) {
             stopPolling();
           }
         }, 1500);
@@ -114,15 +110,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       pollTimer = setInterval(async () => {
         attempts++;
         await get().checkAuthStatus();
-        if (get().isAuthenticated || attempts > SIGN_IN_POLL_ATTEMPTS) {
+        if (get().isAuthenticated || attempts > 60) {
           stopPolling();
         }
       }, 1500);
     } catch (err: any) {
       stopPolling();
-      // Wails bindings reject with a plain string; fetch errors are Error objects.
-      const message = typeof err === 'string' ? err : err?.message;
-      set({ error: message || 'Failed to sign in with Google' });
+      set({ error: err.message || 'Failed to sign in with Google' });
     }
   },
 
