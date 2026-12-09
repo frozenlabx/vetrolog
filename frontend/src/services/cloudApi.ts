@@ -28,6 +28,13 @@ export interface CloudSyncStatus {
   conflicts: number;
 }
 
+/** A sign-in with a code, waiting for the user to enter it. */
+export interface CloudCodeSignIn {
+  userCode: string;
+  verificationUrl: string;
+  expiresAt: string;
+}
+
 export interface CloudStatus {
   available: boolean;
   signedIn: boolean;
@@ -41,6 +48,7 @@ export interface CloudStatus {
   offline: boolean;
   error?: string;
   sync: CloudSyncStatus;
+  codeSignIn?: CloudCodeSignIn;
 }
 
 /** Kinds of synced records with history. */
@@ -186,6 +194,12 @@ export const cloudApi = {
   deleteAccount: async (confirm: string): Promise<void> => {
     if (isWailsApp()) return AppBindings.CloudDeleteAccount(confirm);
     await post('/api/cloud/delete-account', { confirm });
+  },
+
+  /** Starts a sign-in with a code (for remote machines); poll status. */
+  beginCodeSignIn: async (): Promise<CloudCodeSignIn> => {
+    if (isWailsApp()) return (await AppBindings.CloudBeginCodeSignIn()) as unknown as CloudCodeSignIn;
+    return post<CloudCodeSignIn>('/api/cloud/sign-in/code');
   },
 
   /** Returns the Google sign-in URL to open. */

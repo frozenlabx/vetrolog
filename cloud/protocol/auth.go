@@ -128,3 +128,39 @@ func DeviceFingerprint(encPublicKey, signPublicKey []byte) string {
 	d := fmt.Sprintf("%018d", n%1_000_000_000_000_000_000)
 	return d[0:6] + " " + d[6:12] + " " + d[12:18]
 }
+
+// DeviceSignInStartRequest is POST /v1/auth/device/start: sign in with a
+// code shown here and entered on another device's browser (VS Code Remote,
+// machines without a browser).
+type DeviceSignInStartRequest struct {
+	Device DeviceRegistration `json:"device"`
+}
+
+// DeviceSignInStart tells the user where to go and what to type. Handle is
+// secret: only the app that started the sign-in can finish it.
+type DeviceSignInStart struct {
+	Handle          string    `json:"handle"`
+	UserCode        string    `json:"user_code"`
+	VerificationURL string    `json:"verification_url"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	Interval        int       `json:"interval"` // seconds between polls
+}
+
+// DeviceSignInPollRequest is POST /v1/auth/device/poll.
+type DeviceSignInPollRequest struct {
+	Handle string `json:"handle"`
+}
+
+// DeviceSignInPoll: Session is set once the user finished signing in;
+// until then Pending is true.
+type DeviceSignInPoll struct {
+	Pending bool     `json:"pending"`
+	Session *Session `json:"session,omitempty"`
+}
+
+// Codes of sign-in with a code.
+const (
+	CodeDeviceSignInOff     = "device_sign_in_off"     // not configured on this server
+	CodeDeviceSignInExpired = "device_sign_in_expired" // start again
+	CodeDeviceSignInDenied  = "device_sign_in_denied"  // the user said no
+)

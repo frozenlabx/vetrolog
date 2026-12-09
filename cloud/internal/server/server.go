@@ -99,6 +99,7 @@ func (s *Server) routes() {
 			APIVersion:       protocol.APIVersion,
 			MinClientVersion: s.cfg.MinClientVersion,
 			SignupsOpen:      s.cfg.SignupsOpen,
+			DeviceSignIn:     s.auth != nil && s.cfg.DeviceSignIn(),
 			Limits:           s.cfg.Limits,
 		})
 	})

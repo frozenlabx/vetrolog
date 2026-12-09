@@ -123,6 +123,8 @@ type Status struct {
 	Offline         bool       `json:"offline"`
 	Error           string     `json:"error,omitempty"`
 	Sync            SyncStatus `json:"sync"`
+	// CodeSignIn: a sign-in with a code is waiting for the user to enter it.
+	CodeSignIn *CodeSignIn `json:"codeSignIn,omitempty"`
 }
 
 // Service is one process's view of VetroLog Cloud. Safe for concurrent use.
@@ -150,6 +152,7 @@ type Service struct {
 	nudgeCh    chan struct{}
 	leaseOwner string
 	syncStatus SyncStatus
+	code       *codeSignIn // sign-in with a code in progress
 	// workspacePushedAt: open tabs upload at most every workspaceInterval
 	// on the automatic schedule (they change with every keystroke).
 	workspacePushedAt time.Time
@@ -294,7 +297,11 @@ func (s *Service) Status() Status {
 			delete(s.pending, n)
 		}
 	}
-	st.SigningIn = len(s.pending) > 0
+	st.SigningIn = len(s.pending) > 0 || s.code != nil
+	if s.code != nil {
+		cs := s.code.info
+		st.CodeSignIn = &cs
+	}
 	sess := s.loadSessionLocked()
 	if sess == nil {
 		return st
@@ -581,6 +588,10 @@ func (s *Service) CancelSignIn() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending = map[string]pendingSignIn{}
+	if s.code != nil {
+		s.code.cancel()
+		s.code = nil
+	}
 }
 
 // CompleteSignIn exchanges Google's ID token for a VetroLog Cloud session.
@@ -603,18 +614,26 @@ func (s *Service) CompleteSignIn(ctx context.Context, idToken, nonce string) err
 		return s.fail(err)
 	}
 	sess, err := s.api.SignInWithGoogle(ctx, protocol.GoogleSignInRequest{
-		IDToken: idToken, NonceID: p.nonceID,
-		Device: protocol.DeviceRegistration{
-			Name: deviceName(), Platform: runtime.GOOS, Surface: s.opts.Surface,
-			EncPublicKey: dk.EncPublic(), SignPublicKey: dk.SignPublic(),
-		},
+		IDToken: idToken, NonceID: p.nonceID, Device: s.registration(dk),
 	})
 	if err != nil {
 		return s.fail(err)
 	}
+	return s.signedIn(ctx, sess)
+}
+
+func (s *Service) registration(dk *crypto.DeviceKeys) protocol.DeviceRegistration {
+	return protocol.DeviceRegistration{
+		Name: deviceName(), Platform: runtime.GOOS, Surface: s.opts.Surface,
+		EncPublicKey: dk.EncPublic(), SignPublicKey: dk.SignPublic(),
+	}
+}
+
+// signedIn stores a new session. Caller holds s.op.
+func (s *Service) signedIn(ctx context.Context, sess *protocol.Session) error {
 	s.mu.Lock()
 	s.clearLocked(false)
-	err = s.saveSessionLocked(sess)
+	err := s.saveSessionLocked(sess)
 	s.lastError = ""
 	s.mu.Unlock()
 	if err != nil {

@@ -58,7 +58,7 @@ func (s *Server) authRoutes() {
 		unavailable := func(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteProblem(w, r, http.StatusServiceUnavailable, "signin_unavailable", "Sign-in is not set up on this server.")
 		}
-		for _, p := range []string{"POST /v1/auth/nonce", "POST /v1/auth/google", "POST /v1/auth/refresh", "POST /v1/auth/logout", "GET /v1/me"} {
+		for _, p := range []string{"POST /v1/auth/nonce", "POST /v1/auth/google", "POST /v1/auth/refresh", "POST /v1/auth/logout", "GET /v1/me", "POST /v1/auth/device/start", "POST /v1/auth/device/poll"} {
 			s.mux.HandleFunc(p, unavailable)
 		}
 		return
@@ -101,6 +101,31 @@ func (s *Server) authRoutes() {
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, sess)
+	})
+
+	handle("POST /v1/auth/device/start", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.DeviceSignInStartRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		start, err := s.auth.StartDeviceSignIn(r.Context(), req)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, start)
+	})
+	handle("POST /v1/auth/device/poll", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.DeviceSignInPollRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		res, err := s.auth.PollDeviceSignIn(r.Context(), req.Handle)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, res)
 	})
 
 	s.mux.HandleFunc("POST /v1/auth/logout", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {

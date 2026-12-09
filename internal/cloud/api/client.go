@@ -140,6 +140,18 @@ func (c *Client) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignIn
 	return &s, c.do(ctx, "POST", "/v1/auth/google", "", nil, req, &s)
 }
 
+// DeviceSignInStart starts a sign-in with a code.
+func (c *Client) DeviceSignInStart(ctx context.Context, reg protocol.DeviceRegistration) (*protocol.DeviceSignInStart, error) {
+	var out protocol.DeviceSignInStart
+	return &out, c.do(ctx, "POST", "/v1/auth/device/start", "", nil, protocol.DeviceSignInStartRequest{Device: reg}, &out)
+}
+
+// DeviceSignInPoll checks whether the user entered the code yet.
+func (c *Client) DeviceSignInPoll(ctx context.Context, handle string) (*protocol.DeviceSignInPoll, error) {
+	var out protocol.DeviceSignInPoll
+	return &out, c.do(ctx, "POST", "/v1/auth/device/poll", "", nil, protocol.DeviceSignInPollRequest{Handle: handle}, &out)
+}
+
 // Refresh spends a refresh token, signed with the device key.
 func (c *Client) Refresh(ctx context.Context, refreshToken string, device ed25519.PrivateKey) (*protocol.Session, error) {
 	ts := time.Now().Unix()

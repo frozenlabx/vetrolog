@@ -97,6 +97,14 @@ func (a *App) CloudBeginSignIn() (string, error) {
 	return a.cloud.BeginSignIn(ctx)
 }
 
+// CloudBeginCodeSignIn starts a sign-in with a code (enter it at the
+// returned URL on any browser); poll CloudStatus.
+func (a *App) CloudBeginCodeSignIn() (*cloud.CodeSignIn, error) {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	return a.cloud.BeginCodeSignIn(ctx)
+}
+
 // CloudCancelSignIn stops waiting for a sign-in.
 func (a *App) CloudCancelSignIn() {
 	if a.cloud.Available() {

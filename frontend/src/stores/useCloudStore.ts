@@ -7,6 +7,7 @@ import { errorMessage } from '@/services/savedQueriesApi';
 type Busy =
   | 'load'
   | 'signIn'
+  | 'codeSignIn'
   | 'signOut'
   | 'setup'
   | 'confirm'
@@ -31,6 +32,8 @@ interface CloudState {
   refresh: () => Promise<void>;
   signIn: () => Promise<void>;
   cancelSignIn: () => Promise<void>;
+  /** Sign in with a code entered on any browser (VS Code Remote, no browser here). */
+  signInWithCode: () => Promise<void>;
   signOut: () => Promise<void>;
   setupEncryption: () => Promise<void>;
   confirmRecoveryKey: (typed: string) => Promise<boolean>;
@@ -83,6 +86,27 @@ export const useCloudStore = create<CloudState>((set, get) => {
     }
   };
 
+  /** Polls the local status until a sign-in (browser or code) finishes. */
+  const waitForSignIn = () => {
+    let attempts = 0;
+    signInPoll = setInterval(async () => {
+      attempts++;
+      try {
+        const status = await cloudApi.status();
+        set({ status });
+        if (status.signedIn) {
+          stopSignInPoll();
+          await run('load', afterChange);
+        } else if (!status.signingIn || attempts > 800) {
+          stopSignInPoll();
+          if (status.error) set({ error: status.error });
+        }
+      } catch {
+        // keep waiting
+      }
+    }, 1500);
+  };
+
   return {
     status: emptyCloudStatus,
     devices: [],
@@ -117,29 +141,21 @@ export const useCloudStore = create<CloudState>((set, get) => {
       if (!url) return;
       openExternal(url);
       set({ status: { ...get().status, signingIn: true } });
-      let attempts = 0;
-      signInPoll = setInterval(async () => {
-        attempts++;
-        try {
-          const status = await cloudApi.status();
-          set({ status });
-          if (status.signedIn) {
-            stopSignInPoll();
-            await run('load', afterChange);
-          } else if (!status.signingIn || attempts > 400) {
-            stopSignInPoll();
-            if (status.error) set({ error: status.error });
-          }
-        } catch {
-          // keep waiting
-        }
-      }, 1500);
+      waitForSignIn();
+    },
+
+    signInWithCode: async () => {
+      stopSignInPoll();
+      const code = await run('codeSignIn', () => cloudApi.beginCodeSignIn());
+      if (!code) return;
+      set({ status: { ...get().status, signingIn: true, codeSignIn: code } });
+      waitForSignIn();
     },
 
     cancelSignIn: async () => {
       stopSignInPoll();
       await cloudApi.cancelSignIn().catch(() => {});
-      set({ status: { ...get().status, signingIn: false } });
+      set({ status: { ...get().status, signingIn: false, codeSignIn: undefined } });
     },
 
     signOut: async () => {

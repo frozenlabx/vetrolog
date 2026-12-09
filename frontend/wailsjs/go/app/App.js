@@ -70,6 +70,10 @@ export function CloudApproveDevice(arg1, arg2) {
   return window['go']['app']['App']['CloudApproveDevice'](arg1, arg2);
 }
 
+export function CloudBeginCodeSignIn() {
+  return window['go']['app']['App']['CloudBeginCodeSignIn']();
+}
+
 export function CloudBeginSignIn() {
   return window['go']['app']['App']['CloudBeginSignIn']();
 }

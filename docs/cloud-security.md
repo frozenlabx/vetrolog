@@ -193,6 +193,15 @@ allowlist, along with the issuer, expiry and `email_verified`. It then issues:
   token again revokes the whole session, except within 30 seconds, which
   allows for the desktop app and VS Code racing on the same machine.
 
+**Sign-in with a code** (VS Code Remote, machines without a browser) runs
+Google's device flow on the server. The app sends its device public keys and
+gets a code and a secret handle. The user enters the code at google.com/device.
+The app polls the server with the handle, and the server polls Google, which
+returns the ID token to the server directly over TLS. The token never passes
+through the app, so it needs no nonce. A handle is spent on success,
+cancellation or expiry. A device signed in this way follows the same rules
+(approval, recovery key) as one signed in through the browser.
+
 ## Limits we state plainly
 
 - **Lose every device and the recovery key, and the data is gone.** No one,

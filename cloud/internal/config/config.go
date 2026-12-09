@@ -31,17 +31,30 @@ type Config struct {
 
 	// Sign-in. Secrets: TOKEN_SIGNING_KEY, TOKEN_SIGNING_KEY_PREV,
 	// REFRESH_TOKEN_PEPPER (make them with `vetrolog-api keygen`).
-	GoogleClientIDs []string           // accepted ID token audiences (the app's OAuth clients)
-	TokenSigningKey ed25519.PrivateKey // signs access tokens
-	TokenVerifyKeys []ed25519.PublicKey
-	RefreshPepper   []byte // keys the refresh-token hashes
-	AccessTokenTTL  time.Duration
+	GoogleClientIDs []string // accepted ID token audiences (the app's OAuth clients)
+	// Sign-in with a code (VS Code Remote, headless machines): a Google
+	// "TVs and Limited Input devices" client, used by the server only.
+	// Off unless both are set (GOOGLE_DEVICE_CLIENT_ID/_SECRET).
+	GoogleDeviceClientID     string
+	GoogleDeviceClientSecret string
+	GoogleDeviceCodeURL      string
+	GoogleTokenURL           string
+	DevicePollInterval       time.Duration      // least time between polls of Google
+	TokenSigningKey          ed25519.PrivateKey // signs access tokens
+	TokenVerifyKeys          []ed25519.PublicKey
+	RefreshPepper            []byte // keys the refresh-token hashes
+	AccessTokenTTL           time.Duration
 	// DeviceCacheTTL is how long a device's status is trusted from memory.
 	// Revoking a device clears it at once on the instance that did it; with
 	// several instances (ChangeCache off) it is short.
 	DeviceCacheTTL   time.Duration
 	RefreshTTL       time.Duration // sliding
 	RefreshFamilyTTL time.Duration // absolute
+}
+
+// DeviceSignIn reports whether sign-in with a code is configured.
+func (c Config) DeviceSignIn() bool {
+	return c.GoogleDeviceClientID != "" && c.GoogleDeviceClientSecret != ""
 }
 
 // CheckAuth reports what is missing for sign-in to work.
@@ -92,6 +105,15 @@ func Load(getenv func(string) string) (Config, error) {
 		if id = strings.TrimSpace(id); id != "" {
 			c.GoogleClientIDs = append(c.GoogleClientIDs, id)
 		}
+	}
+	c.GoogleDeviceClientID = strings.TrimSpace(getenv("GOOGLE_DEVICE_CLIENT_ID"))
+	c.GoogleDeviceClientSecret = strings.TrimSpace(getenv("GOOGLE_DEVICE_CLIENT_SECRET"))
+	c.GoogleDeviceCodeURL = "https://oauth2.googleapis.com/device/code"
+	c.GoogleTokenURL = "https://oauth2.googleapis.com/token"
+	c.DevicePollInterval = 5 * time.Second
+	if c.DeviceSignIn() {
+		// Its ID tokens come straight from Google to this server.
+		c.GoogleClientIDs = append(c.GoogleClientIDs, c.GoogleDeviceClientID)
 	}
 	if v := getenv("TOKEN_SIGNING_KEY"); v != "" {
 		seed, err := base64.StdEncoding.DecodeString(v)

@@ -71,12 +71,13 @@ type Principal struct {
 
 // Service implements sign-in.
 type Service struct {
-	pool   *pgxpool.Pool
-	cfg    config.Config
-	tokens *Tokens
-	google IDTokenVerifier
-	log    *slog.Logger
-	now    func() time.Time
+	devFlow deviceFlow // sign-in with a code (device_flow.go)
+	pool    *pgxpool.Pool
+	cfg     config.Config
+	tokens  *Tokens
+	google  IDTokenVerifier
+	log     *slog.Logger
+	now     func() time.Time
 
 	mu      sync.Mutex
 	devices map[string]cachedDevice
@@ -146,22 +147,35 @@ func (s *Service) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignI
 		return nil, fail(http.StatusForbidden, protocol.CodeUnauthorized, "Your Google account's email address is not verified.")
 	}
 
+	// The nonce is single use and must be the one in the ID token.
+	consumeNonce := func(tx pgx.Tx, now time.Time) error {
+		tag, err := tx.Exec(ctx, `UPDATE app.auth_nonces SET used_at = $3
+			WHERE id = $1 AND nonce_hash = $2 AND used_at IS NULL AND expires_at > $3`,
+			req.NonceID, nonceHash(id.Nonce), now)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fail(http.StatusUnauthorized, protocol.CodeUnauthorized, "This sign-in expired. Please try again.")
+		}
+		return nil
+	}
+	return s.signIn(ctx, id, req.Device, consumeNonce)
+}
+
+// signIn creates (or finds) the user of a verified Google identity and
+// registers the device. check runs first inside the transaction.
+func (s *Service) signIn(ctx context.Context, id *Identity, reg protocol.DeviceRegistration, check func(tx pgx.Tx, now time.Time) error) (*protocol.Session, error) {
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-
-	// The nonce is single use and must be the one in the ID token.
-	tag, err := tx.Exec(ctx, `UPDATE app.auth_nonces SET used_at = $3
-		WHERE id = $1 AND nonce_hash = $2 AND used_at IS NULL AND expires_at > $3`,
-		req.NonceID, nonceHash(id.Nonce), now)
-	if err != nil {
-		return nil, err
-	}
-	if tag.RowsAffected() != 1 {
-		return nil, fail(http.StatusUnauthorized, protocol.CodeUnauthorized, "This sign-in expired. Please try again.")
+	if check != nil {
+		if err := check(tx, now); err != nil {
+			return nil, err
+		}
 	}
 
 	var exists bool
@@ -201,10 +215,10 @@ func (s *Service) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignI
 	}
 	dev := protocol.Device{
 		ID:          uuid.Must(uuid.NewV7()).String(),
-		Name:        req.Device.Name,
-		Platform:    req.Device.Platform,
-		Surface:     req.Device.Surface,
-		Fingerprint: protocol.DeviceFingerprint(req.Device.EncPublicKey, req.Device.SignPublicKey),
+		Name:        reg.Name,
+		Platform:    reg.Platform,
+		Surface:     reg.Surface,
+		Fingerprint: protocol.DeviceFingerprint(reg.EncPublicKey, reg.SignPublicKey),
 		Status:      protocol.DevicePending,
 	}
 	if active == 0 {
@@ -212,7 +226,7 @@ func (s *Service) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignI
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO app.devices(id, user_id, name, platform, surface, enc_pubkey, sign_pubkey, fingerprint, status)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING created_at, last_seen_at`,
-		dev.ID, user.ID, dev.Name, dev.Platform, dev.Surface, req.Device.EncPublicKey, req.Device.SignPublicKey, dev.Fingerprint, dev.Status,
+		dev.ID, user.ID, dev.Name, dev.Platform, dev.Surface, reg.EncPublicKey, reg.SignPublicKey, dev.Fingerprint, dev.Status,
 	).Scan(&dev.CreatedAt, &dev.LastSeenAt)
 	if err != nil {
 		return nil, err

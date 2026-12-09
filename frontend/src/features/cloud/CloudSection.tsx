@@ -42,6 +42,7 @@ export function CloudSection() {
   const loadDevices = useCloudStore((s) => s.loadDevices);
   const signIn = useCloudStore((s) => s.signIn);
   const cancelSignIn = useCloudStore((s) => s.cancelSignIn);
+  const signInWithCode = useCloudStore((s) => s.signInWithCode);
   const signOut = useCloudStore((s) => s.signOut);
   const setup = useCloudStore((s) => s.setupEncryption);
   const rotate = useCloudStore((s) => s.rotateRecoveryKey);
@@ -113,7 +114,37 @@ export function CloudSection() {
             VS Code. Everything is <strong className="text-foreground">encrypted on this device</strong> before it's
             uploaded; VetroLog's servers can't read your hosts, users, passwords or queries.
           </Text>
-          {status.signingIn ? (
+          {status.codeSignIn ? (
+            <div className="space-y-2.5">
+              <Text>
+                On any computer or phone, open{' '}
+                <a
+                  href={status.codeSignIn.verificationUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary underline"
+                >
+                  {status.codeSignIn.verificationUrl.replace(/^https:\/\//, '')}
+                </a>
+                , sign in to Google and enter this code:
+              </Text>
+              <div
+                className="text-center font-mono text-xl tracking-[0.2em] font-semibold py-2 rounded-lg bg-background border border-border select-all"
+                aria-label="Sign-in code"
+              >
+                {status.codeSignIn.userCode}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                  <Loader2 className="size-3 animate-spin" />
+                  Waiting for you to enter the code…
+                </span>
+                <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" onClick={cancelSignIn}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : status.signingIn ? (
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1.5">
                 <Loader2 className="size-3 animate-spin" />
@@ -133,6 +164,16 @@ export function CloudSection() {
               {busy === 'signIn' ? <Loader2 className="size-3.5 animate-spin" /> : <Cloud className="size-3.5" />}
               <span>Turn on Cloud Sync with Google</span>
             </Button>
+          )}
+          {!status.signingIn && (
+            <button
+              type="button"
+              onClick={signInWithCode}
+              disabled={busy === 'codeSignIn'}
+              className="text-[11px] text-primary underline cursor-pointer disabled:opacity-60"
+            >
+              {busy === 'codeSignIn' ? 'Getting a code…' : 'On a remote machine or no browser here? Sign in with a code'}
+            </button>
           )}
         </Card>
       </div>

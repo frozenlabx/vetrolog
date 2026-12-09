@@ -15,7 +15,9 @@ type Meta struct {
 	APIVersion       int    `json:"api_version"`
 	MinClientVersion string `json:"min_client_version"`
 	SignupsOpen      bool   `json:"signups_open"`
-	Limits           Limits `json:"limits"`
+	// DeviceSignIn: sign-in with a code is available (/v1/auth/device/*).
+	DeviceSignIn bool   `json:"device_sign_in"`
+	Limits       Limits `json:"limits"`
 }
 
 // Limits are the per-user quotas of this server (the free public instance is

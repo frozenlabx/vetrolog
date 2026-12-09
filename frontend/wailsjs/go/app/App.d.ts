@@ -42,6 +42,8 @@ export function CloseConnection(arg1:string):Promise<void>;
 
 export function CloudApproveDevice(arg1:string,arg2:string):Promise<void>;
 
+export function CloudBeginCodeSignIn():Promise<cloud.CodeSignIn>;
+
 export function CloudBeginSignIn():Promise<string>;
 
 export function CloudCancelSignIn():Promise<void>;

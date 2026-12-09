@@ -58,6 +58,9 @@ func (s *Server) registerCloudRoutes(mux *http.ServeMux) {
 		u, err := s.cloud.BeginSignIn(ctx)
 		return map[string]string{"url": u}, err
 	})
+	run("POST /api/cloud/sign-in/code", func(ctx context.Context) (any, error) {
+		return s.cloud.BeginCodeSignIn(ctx)
+	})
 	run("POST /api/cloud/sign-in/cancel", func(ctx context.Context) (any, error) {
 		if s.cloud.Available() {
 			s.cloud.CancelSignIn()
