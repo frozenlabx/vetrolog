@@ -70,7 +70,8 @@ VETROLOG_TEST_DATABASE_URL=$DATABASE_URL go test -race ./...
 | `MIN_CLIENT_VERSION` | `1.6.0` | Older apps get 426 and are asked to update |
 | `SIGNUPS_OPEN` | `true` | `false`: existing users only |
 | `CLIENT_IP_HEADER` | — | Trusted proxy header with the client IP (`Fly-Client-IP` on Fly) |
-| `RATE_LIMIT_PER_MINUTE` | `120` | Per client IP (sign-in endpoints: 20) |
+| `RATE_LIMIT_PER_MINUTE` | `120` | Per client IP |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Per client IP, sign-in and token refresh endpoints |
 | `GOOGLE_CLIENT_IDS` | — | Comma-separated OAuth client ids whose ID tokens are accepted (the app's Desktop and Web clients) |
 | `TOKEN_SIGNING_KEY` | — | Ed25519 seed, base64. **Secret.** From `vetrolog-api keygen` |
 | `TOKEN_SIGNING_KEY_PREV` | — | The previous key while rotating (tokens it signed stay valid) |

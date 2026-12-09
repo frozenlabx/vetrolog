@@ -31,7 +31,7 @@ func TestLoadDefaultsAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Addr != ":8080" || !c.SignupsOpen || c.MigrateDatabaseURL != "postgres://x" || c.RateLimitPerMinute != 120 {
+	if c.Addr != ":8080" || !c.SignupsOpen || c.MigrateDatabaseURL != "postgres://x" || c.RateLimitPerMinute != 120 || c.AuthRateLimit != 30 {
 		t.Fatalf("defaults: %+v", c)
 	}
 	env["SIGNUPS_OPEN"] = "false"

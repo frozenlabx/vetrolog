@@ -191,12 +191,15 @@ func (s *Service) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignI
 	}
 
 	// Serialize this user's sign-ins: only the very first device is trusted
-	// without approval.
+	// without approval. Once encryption is set up, a new device always needs
+	// another device's approval or the recovery key, even if every other
+	// device has signed out (a stolen Google account alone gets nothing).
 	if _, err := tx.Exec(ctx, "SELECT 1 FROM app.users WHERE id = $1 FOR UPDATE", user.ID); err != nil {
 		return nil, err
 	}
 	var active int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM app.devices WHERE user_id = $1 AND status = 'active'", user.ID).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.devices WHERE user_id = $1 AND status = 'active')
+		+ (SELECT count(*) FROM app.user_keys WHERE user_id = $1)`, user.ID).Scan(&active); err != nil {
 		return nil, err
 	}
 	dev := protocol.Device{
@@ -399,21 +402,36 @@ func (s *Service) Me(ctx context.Context, p *Principal) (*protocol.Me, error) {
 	return &protocol.Me{User: u, Device: d}, tx.Commit(ctx)
 }
 
-// SignOut ends the caller's sign-in (its refresh tokens stop working).
+// SignOut removes the calling device: its sessions end, it is marked
+// revoked, and the vault keys wrapped to it are deleted.
 func (s *Service) SignOut(ctx context.Context, p *Principal) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "UPDATE app.refresh_tokens SET revoked_at = $3 WHERE family_id = $1 AND user_id = $2 AND revoked_at IS NULL",
-		p.FamilyID, p.UserID, s.now()); err != nil {
+	now := s.now()
+	// The app forgets its device keys on sign-out, so the device is gone for
+	// good: end all its sessions and drop the vault keys wrapped to it.
+	if _, err := tx.Exec(ctx, "UPDATE app.refresh_tokens SET revoked_at = $3 WHERE device_id = $1 AND user_id = $2 AND revoked_at IS NULL",
+		p.DeviceID, p.UserID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE app.devices SET status = 'revoked', revoked_at = $3 WHERE id = $1 AND user_id = $2",
+		p.DeviceID, p.UserID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM app.vault_key_grants WHERE grantee_type = 'device' AND grantee_id = $1", p.DeviceID); err != nil {
 		return err
 	}
 	if err := audit.Append(ctx, tx, audit.Event{UserID: p.UserID, DeviceID: p.DeviceID, Action: "user.signed_out"}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.ForgetDevice(p.DeviceID)
+	return nil
 }
 
 // Authenticate checks a request's bearer token. Device status comes from

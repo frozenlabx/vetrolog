@@ -97,13 +97,31 @@ for each format fails if it changes.
    grant.
 
 Server-side device status is advisory: a device has access only through a
-grant.
+grant. Before using a grant, a device checks its signature against the
+granting device's key, and pins every device's key fingerprint the first
+time it sees it (trust on first use; a pending device is pinned only when the
+user approves it after comparing codes). If the server later reports
+different keys for a known device, its grants are ignored and the UI flags it.
+The approving device also re-checks the code the user compared against the
+keys it is about to wrap to, so a key swapped in between is refused.
+
+Once an account has encryption set up, a new device is never trusted
+automatically, even if every other device has signed out: it needs another
+device's approval or the recovery key. A stolen Google account alone gets
+nothing.
+
+**Signing out** removes the device for good: the server revokes it and
+deletes the keys wrapped to it, and the app deletes its device keys. Signing
+in again makes a new device that must be approved.
 
 **Recovery** (all devices lost).
 1. The user types the recovery key.
 2. The device unwraps the recovery grant and signs a fresh server challenge
    with the recovery auth key.
 3. It grants itself access, then prompts the user to rotate the recovery key.
+4. Once active, it can see the account's devices, and checks that the
+   recovery grants it used were signed by one of them. If not (the server
+   planted a key), it discards the keys and says so.
 
 **Revoking a device.**
 1. The device's grants and sessions are deleted.
@@ -140,6 +158,10 @@ allowlist, along with the issuer, expiry and `email_verified`. It then issues:
 - **Revocation cannot reach the past.** A revoked device may have copied what
   it could already read. Rotating database credentials at the source is the
   real fix, and the app prompts for it.
+- **The key directory comes from the server.** Pinning catches a device whose
+  keys change, and grant signatures catch planted keys, but a device seen for
+  the first time is trusted on first use. Comparing security codes when
+  approving is what protects a new device.
 - **Team "use without seeing"** (planned) hides values in the UI only. Anyone
   who can connect can, in principle, extract the password.
 
@@ -154,3 +176,8 @@ allowlist, along with the issuer, expiry and `email_verified`. It then issues:
 - On the server, tests against Postgres with a fake OpenID provider cover
   nonce replay, token audience and issuer, refresh signatures, token reuse,
   and the database role's privileges.
+- The app's cloud client is tested end to end against the real API and
+  Postgres: setup, approval with a wrong and a right code, recovery with a
+  wrong and a right key, rotation, revocation, sign-out, and two processes
+  refreshing one session at once. A fake malicious server checks that forged
+  grants, swapped device keys and grants from pending devices are refused.

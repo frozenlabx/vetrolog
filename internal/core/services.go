@@ -7,17 +7,22 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
+	"vetrolog/cloud/protocol"
 	"vetrolog/internal/auth"
+	"vetrolog/internal/cloud"
 	"vetrolog/internal/db"
 	"vetrolog/internal/localstore"
 	"vetrolog/internal/secretstore"
 	"vetrolog/internal/telemetry"
+	"vetrolog/internal/version"
 )
 
 // Services are shared by every part of one VetroLog process.
@@ -30,6 +35,9 @@ type Services struct {
 	Local *localstore.DB
 	// SavedQueries is nil when Local is.
 	SavedQueries *localstore.SavedQueryRepo
+	// Cloud is VetroLog Cloud (never nil; Available() is false when this
+	// build has no cloud API configured).
+	Cloud *cloud.Service
 }
 
 // New builds the services for one process. surface names it for analytics
@@ -56,7 +64,54 @@ func New(surface string, authPort int) *Services {
 	if local != nil {
 		svcs.SavedQueries = localstore.NewSavedQueryRepo(local)
 	}
+	svcs.Cloud = newCloud(surface, authSvc, local)
 	return svcs
+}
+
+// newCloud builds the VetroLog Cloud service. Google sign-ins it starts hand
+// their ID token back to it.
+func newCloud(surface string, authSvc *auth.Service, local *localstore.DB) *cloud.Service {
+	off, _ := cloud.New(cloud.Options{})
+	url := cloud.APIURL()
+	if url == "" {
+		return off
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("[Core] cloud disabled: %v", err)
+		return off
+	}
+	secrets, err := secretstore.NewFileStore(filepath.Join(home, ".vetrolog", "keys"))
+	if err != nil {
+		log.Printf("[Core] cloud disabled: %v", err)
+		return off
+	}
+	opts := cloud.Options{
+		APIURL: url, AppVersion: version.CurrentVersion, Surface: protocol.SurfaceDesktop, Secrets: secrets,
+		SignInURL: func(nonce string) (string, error) {
+			u, _, err := authSvc.GenerateCloudAuthURL(nonce)
+			return u, err
+		},
+	}
+	if surface == "web" {
+		opts.Surface = protocol.SurfaceVSCode
+	}
+	if local != nil {
+		opts.KV = local
+	}
+	svc, err := cloud.New(opts)
+	if err != nil {
+		log.Printf("[Core] cloud disabled: %v", err)
+		return off
+	}
+	authSvc.SetOnIDToken(func(idToken, nonce string) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := svc.CompleteSignIn(ctx, idToken, nonce); err != nil {
+			log.Printf("[Core] cloud sign-in failed: %v", err)
+		}
+	})
+	return svc
 }
 
 // openConnectionStore opens the local database and moves saved connections

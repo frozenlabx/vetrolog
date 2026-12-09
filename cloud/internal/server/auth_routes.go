@@ -64,7 +64,7 @@ func (s *Server) authRoutes() {
 		return
 	}
 	// Sign-in endpoints get a tighter per-IP limit than the rest of the API.
-	strict := httpx.RateLimit(20, s.cfg.ClientIPHeader)
+	strict := httpx.RateLimit(s.cfg.AuthRateLimit, s.cfg.ClientIPHeader)
 	handle := func(pattern string, h http.HandlerFunc) { s.mux.Handle(pattern, strict(h)) }
 
 	handle("POST /v1/auth/nonce", func(w http.ResponseWriter, r *http.Request) {

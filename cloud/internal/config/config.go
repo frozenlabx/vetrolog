@@ -24,6 +24,7 @@ type Config struct {
 	SignupsOpen        bool          // false: existing users only
 	ClientIPHeader     string        // trusted proxy header with the client IP ("Fly-Client-IP")
 	RateLimitPerMinute int           // per client IP
+	AuthRateLimit      int           // per client IP per minute, sign-in endpoints
 	ShutdownTimeout    time.Duration //
 	Limits             protocol.Limits
 
@@ -110,6 +111,9 @@ func Load(getenv func(string) string) (Config, error) {
 	var err error
 	if c.RateLimitPerMinute, err = intOr(getenv("RATE_LIMIT_PER_MINUTE"), 120); err != nil {
 		return c, fmt.Errorf("RATE_LIMIT_PER_MINUTE: %w", err)
+	}
+	if c.AuthRateLimit, err = intOr(getenv("AUTH_RATE_LIMIT_PER_MINUTE"), 30); err != nil {
+		return c, fmt.Errorf("AUTH_RATE_LIMIT_PER_MINUTE: %w", err)
 	}
 	if !validVersion(c.MinClientVersion) {
 		return c, errors.New("MIN_CLIENT_VERSION must look like 1.6.0")

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vetrolog/cloud/internal/auth"
 	"vetrolog/cloud/internal/testutil"
@@ -23,6 +24,7 @@ type world struct {
 	auth   *auth.Service
 	keys   *Service
 	google *testutil.FakeGoogle
+	pool   *pgxpool.Pool
 }
 
 func newWorld(t *testing.T) *world {
@@ -32,7 +34,7 @@ func newWorld(t *testing.T) *world {
 	cfg := testutil.Config(t, clientID)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := auth.NewService(pool, cfg, auth.NewGoogleVerifier(cfg.GoogleClientIDs, g.Issuer, g.JWKSURL), log)
-	return &world{t: t, auth: a, keys: NewService(pool, log, a.ForgetDevice), google: g}
+	return &world{t: t, auth: a, keys: NewService(pool, log, a.ForgetDevice), google: g, pool: pool}
 }
 
 // dev is a signed-in device with its signing key.
@@ -294,5 +296,35 @@ func TestRecovery(t *testing.T) {
 		Grants: []protocol.WrappedGrant{another.grant(vault, 1, protocol.GranteeDevice, another.session.Device.ID)},
 	}); code(err) != protocol.CodeUnauthorized {
 		t.Fatalf("old recovery key after rotation: %v", err)
+	}
+}
+
+// Signing out removes the device and its keys; once encryption is set up, a
+// new device is never trusted on its own, even with no other device left.
+func TestSignOutRemovesDeviceAndNoAutoTrustAfterSetup(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	laptop := w.signIn("bea")
+	laptop.setup()
+	p := laptop.p()
+	if err := w.auth.SignOut(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.auth.Authenticate(ctx, "Bearer "+laptop.session.AccessToken); code(err) != protocol.CodeDeviceRevoked {
+		t.Fatalf("signed-out device still authenticates: %v", err)
+	}
+	var grants int
+	if err := w.pool.QueryRow(ctx, "SELECT count(*) FROM app.vault_key_grants WHERE grantee_type = 'device' AND grantee_id = $1",
+		laptop.session.Device.ID).Scan(&grants); err != nil || grants != 0 {
+		t.Fatalf("grants left for a signed-out device: %d %v", grants, err)
+	}
+
+	again := w.signIn("bea")
+	if again.session.Device.Status != protocol.DevicePending {
+		t.Fatalf("new device after sign-out is %s, want pending (needs the recovery key)", again.session.Device.Status)
+	}
+	// Before setup, the first device of an account is still trusted.
+	if first := w.signIn("cat"); first.session.Device.Status != protocol.DeviceActive {
+		t.Fatalf("first device of a new account is %s", first.session.Device.Status)
 	}
 }
