@@ -154,6 +154,10 @@ export function GetLocalIPAddresses() {
   return window['go']['app']['App']['GetLocalIPAddresses']();
 }
 
+export function GetPreference(arg1) {
+  return window['go']['app']['App']['GetPreference'](arg1);
+}
+
 export function GetSavedConnection(arg1) {
   return window['go']['app']['App']['GetSavedConnection'](arg1);
 }
@@ -252,6 +256,10 @@ export function SaveSavedQuery(arg1) {
 
 export function SelectLocalSQLiteDialog() {
   return window['go']['app']['App']['SelectLocalSQLiteDialog']();
+}
+
+export function SetPreference(arg1, arg2) {
+  return window['go']['app']['App']['SetPreference'](arg1, arg2);
 }
 
 export function SetTelemetryEnabled(arg1) {

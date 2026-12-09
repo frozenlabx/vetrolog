@@ -39,6 +39,7 @@ type Server struct {
 	telemetry   *telemetry.Service
 	queries     *localstore.SavedQueryRepo
 	cloud       *cloud.Service
+	prefs       *localstore.PrefsRepo
 }
 
 // NewServer initializes a web server instance (the `vetrolog --web` daemon),
@@ -63,6 +64,7 @@ func NewServer(assets embed.FS, host string, port int, token string) *Server {
 		telemetry:   svcs.Telemetry,
 		queries:     svcs.SavedQueries,
 		cloud:       svcs.Cloud,
+		prefs:       svcs.Prefs,
 	}
 }
 
@@ -91,6 +93,7 @@ func newAPIServer(svcs *core.Services) *Server {
 		telemetry:   svcs.Telemetry,
 		queries:     svcs.SavedQueries,
 		cloud:       svcs.Cloud,
+		prefs:       svcs.Prefs,
 	}
 }
 
@@ -100,6 +103,7 @@ func (s *Server) handler() http.Handler {
 	s.registerRemoteRoutes(mux)
 	s.registerSavedQueryRoutes(mux)
 	s.registerCloudRoutes(mux)
+	s.registerPrefsRoutes(mux)
 	return enableCORS(s.authMiddleware(mux))
 }
 
@@ -113,6 +117,7 @@ func StartServer(assets embed.FS, host string, port int, token string, openBrows
 	srv.registerRemoteRoutes(mux)
 	srv.registerSavedQueryRoutes(mux)
 	srv.registerCloudRoutes(mux)
+	srv.registerPrefsRoutes(mux)
 
 	// Register static asset server with SPA fallback
 	srv.registerStaticRoutes(mux)

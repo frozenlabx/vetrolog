@@ -84,6 +84,8 @@ export function GetConnectionState():Promise<models.ConnectionState>;
 
 export function GetLocalIPAddresses():Promise<Array<string>>;
 
+export function GetPreference(arg1:string):Promise<string>;
+
 export function GetSavedConnection(arg1:string):Promise<string>;
 
 export function GetTelemetryStatus():Promise<Record<string, any>>;
@@ -133,6 +135,8 @@ export function SaveExportFile(arg1:string,arg2:string,arg3:string):Promise<stri
 export function SaveSavedQuery(arg1:localstore.SavedQuery):Promise<localstore.SavedQuery>;
 
 export function SelectLocalSQLiteDialog():Promise<string>;
+
+export function SetPreference(arg1:string,arg2:string):Promise<void>;
 
 export function SetTelemetryEnabled(arg1:boolean):Promise<boolean>;
 

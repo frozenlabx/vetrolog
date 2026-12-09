@@ -33,8 +33,9 @@ type Services struct {
 	// Local is the local database (~/.vetrolog/vetrolog.db); nil if it could
 	// not be opened, in which case connections use the old JSON file.
 	Local *localstore.DB
-	// SavedQueries is nil when Local is.
+	// SavedQueries and Prefs are nil when Local is.
 	SavedQueries *localstore.SavedQueryRepo
+	Prefs        *localstore.PrefsRepo
 	// Cloud is VetroLog Cloud (never nil; Available() is false when this
 	// build has no cloud API configured).
 	Cloud *cloud.Service
@@ -43,7 +44,7 @@ type Services struct {
 // New builds the services for one process. surface names it for analytics
 // ("desktop" or "web"); authPort is where Google redirects after sign-in.
 func New(surface string, authPort int) *Services {
-	local, store := openConnectionStore()
+	local, store, dataKey := openConnectionStore()
 	var conns *db.ConnectionManager // nil when no store works: callers report it
 	if store != nil {
 		conns = db.NewConnectionManagerWithStore(store)
@@ -63,6 +64,11 @@ func New(surface string, authPort int) *Services {
 	svcs := &Services{Conns: conns, Auth: authSvc, Telemetry: tel, Local: local}
 	if local != nil {
 		svcs.SavedQueries = localstore.NewSavedQueryRepo(local)
+		if prefs, err := localstore.NewPrefsRepo(local, dataKey); err != nil {
+			log.Printf("[Core] preferences unavailable: %v", err)
+		} else {
+			svcs.Prefs = prefs
+		}
 	}
 	svcs.Cloud = newCloud(surface, authSvc, local)
 	return svcs
@@ -117,15 +123,16 @@ func newCloud(surface string, authSvc *auth.Service, local *localstore.DB) *clou
 // openConnectionStore opens the local database and moves saved connections
 // into it from the old JSON file (once). If the database cannot be used, the
 // app keeps working on the JSON file as before.
-func openConnectionStore() (*localstore.DB, db.ConnectionStore) {
+// It also returns the local data key, which encrypts secrets in the database.
+func openConnectionStore() (*localstore.DB, db.ConnectionStore, []byte) {
 	legacy, legacyErr := db.NewStore()
-	fallback := func(why error) (*localstore.DB, db.ConnectionStore) {
+	fallback := func(why error) (*localstore.DB, db.ConnectionStore, []byte) {
 		log.Printf("[Core] local database unavailable, using connections.json: %v", why)
 		if legacyErr != nil {
 			log.Printf("[Core] saved connections unavailable: %v", legacyErr)
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, legacy
+		return nil, legacy, nil
 	}
 
 	home, err := os.UserHomeDir()
@@ -160,7 +167,7 @@ func openConnectionStore() (*localstore.DB, db.ConnectionStore) {
 			log.Printf("[Core] moved %d saved connection(s) into the local database", n)
 		}
 	}
-	return local, repo
+	return local, repo, key
 }
 
 // HashSubjectID turns a Google account id into the pseudonymous analytics id
