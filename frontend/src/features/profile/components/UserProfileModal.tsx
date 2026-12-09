@@ -180,7 +180,8 @@ export function UserProfileModal({ isOpen, onClose }: UserProfileModalProps) {
                       <Button
                         type="button"
                         onClick={loginWithGoogle}
-                        disabled={isAuthenticating || isLoading}
+                        disabled={isLoading}
+                        title={isAuthenticating ? 'Click to start the sign-in again' : undefined}
                         className="w-full h-9 text-xs gap-2 bg-foreground text-background hover:bg-foreground/90 font-medium"
                       >
                         {isAuthenticating ? (
