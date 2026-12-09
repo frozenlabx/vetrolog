@@ -10,9 +10,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
+	"os"
+	"path/filepath"
 
 	"vetrolog/internal/auth"
 	"vetrolog/internal/db"
+	"vetrolog/internal/localstore"
+	"vetrolog/internal/secretstore"
 	"vetrolog/internal/telemetry"
 )
 
@@ -21,14 +25,18 @@ type Services struct {
 	Conns     *db.ConnectionManager
 	Auth      *auth.Service
 	Telemetry *telemetry.Service
+	// Local is the local database (~/.vetrolog/vetrolog.db); nil if it could
+	// not be opened, in which case connections use the old JSON file.
+	Local *localstore.DB
 }
 
 // New builds the services for one process. surface names it for analytics
 // ("desktop" or "web"); authPort is where Google redirects after sign-in.
 func New(surface string, authPort int) *Services {
-	conns, err := db.NewConnectionManager()
-	if err != nil {
-		log.Printf("[Core] saved connections unavailable: %v", err)
+	local, store := openConnectionStore()
+	var conns *db.ConnectionManager // nil when no store works: callers report it
+	if store != nil {
+		conns = db.NewConnectionManagerWithStore(store)
 	}
 	tel := telemetry.NewService(surface)
 	authSvc := auth.NewService(authPort)
@@ -42,7 +50,56 @@ func New(surface string, authPort int) *Services {
 		tel.SetUserID(HashSubjectID(u.ID))
 	}
 
-	return &Services{Conns: conns, Auth: authSvc, Telemetry: tel}
+	return &Services{Conns: conns, Auth: authSvc, Telemetry: tel, Local: local}
+}
+
+// openConnectionStore opens the local database and moves saved connections
+// into it from the old JSON file (once). If the database cannot be used, the
+// app keeps working on the JSON file as before.
+func openConnectionStore() (*localstore.DB, db.ConnectionStore) {
+	legacy, legacyErr := db.NewStore()
+	fallback := func(why error) (*localstore.DB, db.ConnectionStore) {
+		log.Printf("[Core] local database unavailable, using connections.json: %v", why)
+		if legacyErr != nil {
+			log.Printf("[Core] saved connections unavailable: %v", legacyErr)
+			return nil, nil
+		}
+		return nil, legacy
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fallback(err)
+	}
+	dir := filepath.Join(home, ".vetrolog")
+	keys, err := secretstore.NewFileStore(filepath.Join(dir, "keys"))
+	if err != nil {
+		return fallback(err)
+	}
+	key, err := keys.GetOrCreate("local-data", 32)
+	if err != nil {
+		return fallback(err)
+	}
+	local, err := localstore.Open(filepath.Join(dir, "vetrolog.db"))
+	if err != nil {
+		return fallback(err)
+	}
+	repo, err := localstore.NewConnectionRepo(local, key)
+	if err != nil {
+		local.Close()
+		return fallback(err)
+	}
+	if legacyErr == nil {
+		if n, err := repo.ImportLegacy(legacy); err != nil {
+			// Keep the JSON file working rather than show an empty list; the
+			// import is retried on the next start.
+			local.Close()
+			return fallback(err)
+		} else if n > 0 {
+			log.Printf("[Core] moved %d saved connection(s) into the local database", n)
+		}
+	}
+	return local, repo
 }
 
 // HashSubjectID turns a Google account id into the pseudonymous analytics id

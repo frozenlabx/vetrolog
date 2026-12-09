@@ -29,10 +29,21 @@ type ActiveSession struct {
 	CurrentSchema   string
 }
 
+// ConnectionStore persists saved connection profiles. Secrets are returned
+// decrypted and stored encrypted. Implemented by the legacy JSON Store and by
+// localstore.ConnectionRepo.
+type ConnectionStore interface {
+	ListSummaries() ([]types.ConnectionSummary, error)
+	LoadAll() ([]types.ConnectionConfig, error)
+	Get(id string) (*types.ConnectionConfig, error)
+	Save(cfg *types.ConnectionConfig) (*types.ConnectionSummary, error)
+	Delete(id string) error
+}
+
 // ConnectionManager manages saved profiles, connection pools, and live sessions
 type ConnectionManager struct {
 	mu       sync.RWMutex
-	store    *Store
+	store    ConnectionStore
 	sessions map[string]*ActiveSession
 }
 
@@ -46,8 +57,8 @@ func NewConnectionManager() (*ConnectionManager, error) {
 	return NewConnectionManagerWithStore(store), nil
 }
 
-// NewConnectionManagerWithStore initializes a ConnectionManager with a custom Store
-func NewConnectionManagerWithStore(store *Store) *ConnectionManager {
+// NewConnectionManagerWithStore initializes a ConnectionManager with a custom store
+func NewConnectionManagerWithStore(store ConnectionStore) *ConnectionManager {
 	return &ConnectionManager{
 		store:    store,
 		sessions: make(map[string]*ActiveSession),
@@ -55,7 +66,7 @@ func NewConnectionManagerWithStore(store *Store) *ConnectionManager {
 }
 
 // Store returns the backing encrypted store
-func (m *ConnectionManager) Store() *Store {
+func (m *ConnectionManager) Store() ConnectionStore {
 	return m.store
 }
 
