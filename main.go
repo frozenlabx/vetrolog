@@ -45,7 +45,10 @@ func main() {
 
 	// One set of services for the whole desktop process: the Wails bindings
 	// and the in-window HTTP API must agree on connections and sign-in.
-	svcs := core.New("desktop", 8787)
+	svcs := &core.Services{}
+	if !bindingsBuild {
+		svcs = core.New("desktop", 8787)
+	}
 	appInstance := app.NewApp(svcs)
 
 	// Configure Wails application options

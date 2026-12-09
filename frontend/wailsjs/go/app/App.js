@@ -74,6 +74,10 @@ export function DeleteRow(arg1, arg2, arg3) {
   return window['go']['app']['App']['DeleteRow'](arg1, arg2, arg3);
 }
 
+export function DeleteSavedQuery(arg1) {
+  return window['go']['app']['App']['DeleteSavedQuery'](arg1);
+}
+
 export function DisconnectActiveDevice() {
   return window['go']['app']['App']['DisconnectActiveDevice']();
 }
@@ -104,6 +108,10 @@ export function GetTelemetryStatus() {
 
 export function ListSavedConnections() {
   return window['go']['app']['App']['ListSavedConnections']();
+}
+
+export function ListSavedQueries() {
+  return window['go']['app']['App']['ListSavedQueries']();
 }
 
 export function OpenConnection(arg1) {
@@ -180,6 +188,10 @@ export function SaveConnection(arg1) {
 
 export function SaveExportFile(arg1, arg2, arg3) {
   return window['go']['app']['App']['SaveExportFile'](arg1, arg2, arg3);
+}
+
+export function SaveSavedQuery(arg1) {
+  return window['go']['app']['App']['SaveSavedQuery'](arg1);
 }
 
 export function SelectLocalSQLiteDialog() {

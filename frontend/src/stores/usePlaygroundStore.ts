@@ -12,7 +12,7 @@ import { useDatabaseStore } from './useDatabaseStore';
 import { useConnectionManagerStore } from './useConnectionManagerStore';
 import { telemetry } from '@/features/telemetry/telemetryService';
 
-export type PlaygroundTab = 'results' | 'plan' | 'profiler' | 'advisor' | 'history';
+export type PlaygroundTab = 'results' | 'plan' | 'profiler' | 'advisor' | 'history' | 'saved';
 export type WorkspaceView = 'grid' | 'playground' | 'diagram';
 
 export interface HistoryItem {
