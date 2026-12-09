@@ -10,6 +10,7 @@ import (
 	"vetrolog/internal/core"
 	"vetrolog/internal/db"
 	"vetrolog/internal/discovery"
+	"vetrolog/internal/localstore"
 	"vetrolog/internal/server"
 	"vetrolog/internal/telemetry"
 	"vetrolog/internal/updater"
@@ -28,6 +29,7 @@ type App struct {
 	telemetry   *telemetry.Service
 	dbManager   *db.ConnectionManager
 	authService *auth.Service
+	queries     *localstore.SavedQueryRepo
 }
 
 // NewApp creates a new App struct with initialized subsystems. svcs are the
@@ -43,6 +45,7 @@ func NewApp(svcs *core.Services) *App {
 	authSvc := svcs.Auth
 
 	return &App{
+		queries:     svcs.SavedQueries,
 		config:      cfg,
 		broadcaster: b,
 		batcher:     batcher,

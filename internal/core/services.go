@@ -28,6 +28,8 @@ type Services struct {
 	// Local is the local database (~/.vetrolog/vetrolog.db); nil if it could
 	// not be opened, in which case connections use the old JSON file.
 	Local *localstore.DB
+	// SavedQueries is nil when Local is.
+	SavedQueries *localstore.SavedQueryRepo
 }
 
 // New builds the services for one process. surface names it for analytics
@@ -50,7 +52,11 @@ func New(surface string, authPort int) *Services {
 		tel.SetUserID(HashSubjectID(u.ID))
 	}
 
-	return &Services{Conns: conns, Auth: authSvc, Telemetry: tel, Local: local}
+	svcs := &Services{Conns: conns, Auth: authSvc, Telemetry: tel, Local: local}
+	if local != nil {
+		svcs.SavedQueries = localstore.NewSavedQueryRepo(local)
+	}
+	return svcs
 }
 
 // openConnectionStore opens the local database and moves saved connections

@@ -21,6 +21,7 @@ import (
 	"vetrolog/internal/core"
 	"vetrolog/internal/db"
 	"vetrolog/internal/db/types"
+	"vetrolog/internal/localstore"
 	"vetrolog/internal/telemetry"
 	"vetrolog/internal/version"
 )
@@ -35,6 +36,7 @@ type Server struct {
 	dbManager   *db.ConnectionManager
 	authService *auth.Service
 	telemetry   *telemetry.Service
+	queries     *localstore.SavedQueryRepo
 }
 
 // NewServer initializes a web server instance (the `vetrolog --web` daemon),
@@ -57,6 +59,7 @@ func NewServer(assets embed.FS, host string, port int, token string) *Server {
 		dbManager:   svcs.Conns,
 		authService: svcs.Auth,
 		telemetry:   svcs.Telemetry,
+		queries:     svcs.SavedQueries,
 	}
 }
 
@@ -83,6 +86,7 @@ func newAPIServer(svcs *core.Services) *Server {
 		dbManager:   svcs.Conns,
 		authService: svcs.Auth,
 		telemetry:   svcs.Telemetry,
+		queries:     svcs.SavedQueries,
 	}
 }
 
@@ -90,6 +94,7 @@ func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerAPIRoutes(mux)
 	s.registerRemoteRoutes(mux)
+	s.registerSavedQueryRoutes(mux)
 	return enableCORS(s.authMiddleware(mux))
 }
 
@@ -101,6 +106,7 @@ func StartServer(assets embed.FS, host string, port int, token string, openBrows
 	// Register API routes
 	srv.registerAPIRoutes(mux)
 	srv.registerRemoteRoutes(mux)
+	srv.registerSavedQueryRoutes(mux)
 
 	// Register static asset server with SPA fallback
 	srv.registerStaticRoutes(mux)

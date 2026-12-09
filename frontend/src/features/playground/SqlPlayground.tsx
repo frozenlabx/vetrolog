@@ -20,6 +20,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   GripHorizontal,
+  Bookmark,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -35,6 +36,8 @@ import { IndexAdvisor } from './components/IndexAdvisor';
 import { DataExporterModal } from './components/DataExporterModal';
 import { DryRunModal } from './components/DryRunModal';
 import { AiSettingsDialog } from './components/AiSettingsDialog';
+import { SaveQueryDialog } from '@/features/saved-queries/SaveQueryDialog';
+import { SavedQueriesPanel } from '@/features/saved-queries/SavedQueriesPanel';
 import { ResultContextMenu, type ContextMenuItem } from './components/ResultContextMenu';
 import { clickRowSelection, columnToText, copyText, formatValue, rowsToJson, rowsToTsv } from './resultCopy';
 import { usePlaygroundStore, PlaygroundTab } from '@/stores/usePlaygroundStore';
@@ -111,6 +114,15 @@ export function SqlPlayground() {
 
   // Modals state
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isSaveQueryOpen, setIsSaveQueryOpen] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const editorQuery = usePlaygroundStore((s) => s.query);
+
+  useEffect(() => {
+    if (!savedNotice) return;
+    const t = setTimeout(() => setSavedNotice(null), 2000);
+    return () => clearTimeout(t);
+  }, [savedNotice]);
   const [isDryRunModalOpen, setIsDryRunModalOpen] = useState(false);
 
   // Per-tab filter & sort state
@@ -154,6 +166,13 @@ export function SqlPlayground() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         addTab();
+        return;
+      }
+
+      // ⌘S or Ctrl+S -> Save the query
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (usePlaygroundStore.getState().query.trim()) setIsSaveQueryOpen(true);
         return;
       }
 
@@ -687,11 +706,32 @@ export function SqlPlayground() {
                   <History className="size-3 text-muted-foreground" />
                   <span>History</span>
                 </TabsTrigger>
+
+                <TabsTrigger value="saved" className="h-6 text-[11px] px-2.5 gap-1.5 shrink-0">
+                  <Bookmark className="size-3 text-primary" />
+                  <span>Saved</span>
+                </TabsTrigger>
               </TabsList>
             </div>
 
-            {/* Quick Actions (Export) */}
+            {/* Quick Actions (Save, Export) */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {savedNotice && (
+                <span role="status" className="text-[11px] text-emerald-500 font-medium truncate max-w-40">
+                  Saved “{savedNotice}”
+                </span>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!editorQuery.trim()}
+                onClick={() => setIsSaveQueryOpen(true)}
+                className="h-6 text-[11px] gap-1 px-2 text-muted-foreground hover:text-foreground shrink-0 border border-transparent hover:border-border/40"
+                title="Save this query (⌘S / Ctrl+S)"
+              >
+                <Bookmark className="size-3 text-primary" />
+                <span>Save</span>
+              </Button>
               <Button
                 size="sm"
                 variant="ghost"
@@ -1161,10 +1201,26 @@ export function SqlPlayground() {
               )}
             </div>
           </TabsContent>
+          {/* Saved Queries */}
+          <TabsContent value="saved" className="flex-1 min-h-0 overflow-hidden flex flex-col m-0 p-0">
+            <SavedQueriesPanel
+              onOpen={(q) => {
+                addTab(q.query, q.name);
+                setActiveTab('results');
+              }}
+            />
+          </TabsContent>
         </Tabs>
       </div>
 
       {/* Modals & Dialogs */}
+      <SaveQueryDialog
+        isOpen={isSaveQueryOpen}
+        onClose={() => setIsSaveQueryOpen(false)}
+        query={editorQuery}
+        defaultName={activeQueryTab?.title || 'Untitled query'}
+        onSaved={(name) => setSavedNotice(name)}
+      />
       {contextMenu && (
         <ResultContextMenu
           x={contextMenu.x}

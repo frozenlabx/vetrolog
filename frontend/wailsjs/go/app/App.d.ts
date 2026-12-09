@@ -5,6 +5,7 @@ import {updater} from '../models';
 import {auth} from '../models';
 import {models} from '../models';
 import {types} from '../models';
+import {localstore} from '../models';
 
 export function AdbCreateIndex(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
 
@@ -42,6 +43,8 @@ export function DeleteConnection(arg1:string):Promise<void>;
 
 export function DeleteRow(arg1:string,arg2:string,arg3:string):Promise<boolean>;
 
+export function DeleteSavedQuery(arg1:string):Promise<void>;
+
 export function DisconnectActiveDevice():Promise<boolean>;
 
 export function ExecuteQuery(arg1:string,arg2:string):Promise<boolean>;
@@ -57,6 +60,8 @@ export function GetSavedConnection(arg1:string):Promise<string>;
 export function GetTelemetryStatus():Promise<Record<string, any>>;
 
 export function ListSavedConnections():Promise<Array<types.ConnectionSummary>>;
+
+export function ListSavedQueries():Promise<Array<localstore.SavedQuery>>;
 
 export function OpenConnection(arg1:string):Promise<types.ConnectionSession>;
 
@@ -95,6 +100,8 @@ export function RequestTableData(arg1:string,arg2:string,arg3:number,arg4:number
 export function SaveConnection(arg1:string):Promise<types.ConnectionSummary>;
 
 export function SaveExportFile(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function SaveSavedQuery(arg1:localstore.SavedQuery):Promise<localstore.SavedQuery>;
 
 export function SelectLocalSQLiteDialog():Promise<string>;
 

@@ -41,6 +41,19 @@ var migrations = []string{
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);`,
+	// v2: saved queries.
+	`CREATE TABLE saved_queries (
+		id          TEXT PRIMARY KEY,
+		name        TEXT NOT NULL,
+		folder      TEXT NOT NULL DEFAULT '',
+		description TEXT NOT NULL DEFAULT '',
+		query       TEXT NOT NULL,
+		created_at  INTEGER NOT NULL,
+		updated_at  INTEGER NOT NULL,
+		deleted_at  INTEGER,
+		sync_dirty  INTEGER NOT NULL DEFAULT 1
+	);
+	CREATE INDEX saved_queries_by_folder ON saved_queries(deleted_at, folder, name);`,
 }
 
 // Open opens (creating if needed) the database at path and brings its schema

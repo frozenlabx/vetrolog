@@ -509,6 +509,35 @@ export namespace auth {
 
 }
 
+export namespace localstore {
+	
+	export class SavedQuery {
+	    id: string;
+	    name: string;
+	    folder: string;
+	    description: string;
+	    query: string;
+	    createdAt: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SavedQuery(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.folder = source["folder"];
+	        this.description = source["description"];
+	        this.query = source["query"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+
+}
+
 export namespace models {
 	
 	export class DeviceInfo {
