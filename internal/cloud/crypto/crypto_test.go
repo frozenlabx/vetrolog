@@ -378,3 +378,13 @@ func TestHLC(t *testing.T) {
 		highest = ts
 	}
 }
+
+// The server checks grant signatures with its own copy of the statement
+// format (cloud/protocol.GrantStatement); both are pinned to this vector.
+func TestGrantStatementVector(t *testing.T) {
+	g := Grant{VaultID: "vault-1", KeyVersion: 7, GranteeType: GranteeDevice, GranteeID: "device-9"}
+	sum := sha256.Sum256(grantStatement(g, []byte("wrapped")))
+	if got := hex.EncodeToString(sum[:]); got != "31919f5dfe81910317f4285b6ee589468433fa81edb84b369292c3b38b50aa4a" {
+		t.Fatalf("grant statement changed: %s (the server would reject every grant)", got)
+	}
+}
