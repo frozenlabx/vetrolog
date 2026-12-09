@@ -176,52 +176,15 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 		})
 	})
 
-	// Callback: Google OAuth redirect landing page
+	// Callback: Google OAuth redirect landing page (Web application client;
+	// a Desktop app client redirects to the sign-in's own listener instead).
+	// The auth service's sign-in hook records analytics.
 	mux.HandleFunc("/api/auth/google/callback", func(w http.ResponseWriter, r *http.Request) {
-		code := r.URL.Query().Get("code")
-		state := r.URL.Query().Get("state")
-		if code == "" || state == "" {
-			http.Error(w, "Missing authorization code or state parameter", http.StatusBadRequest)
+		if s.authService == nil {
+			http.Error(w, "Sign-in is not available", http.StatusServiceUnavailable)
 			return
 		}
-		// The auth service's sign-in hook records analytics.
-		_, err := s.authService.HandleCallback(code, state)
-		if err != nil {
-			http.Error(w, "Authentication failed: "+err.Error(), http.StatusUnauthorized)
-			return
-		}
-
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>VetroLog — Authentication Successful</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0B0F19; color: #F1F5F9; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
-    .card { background: #131B2E; border: 1px solid #1E293B; border-radius: 16px; padding: 36px; text-align: center; max-width: 400px; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5); }
-    .icon { font-size: 48px; margin-bottom: 16px; }
-    h1 { font-size: 20px; font-weight: 600; margin: 0 0 8px 0; color: #38BDF8; }
-    p { font-size: 13px; color: #94A3B8; margin: 0 0 20px 0; line-height: 1.5; }
-    .btn { display: inline-block; background: #0284C7; color: white; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-size: 13px; font-weight: 500; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="icon">✨</div>
-    <h1>Signed In Successfully</h1>
-    <p>Your Google account has been connected to VetroLog. You can now close this tab and return to the application.</p>
-    <a href="javascript:window.close()" class="btn">Close Window</a>
-  </div>
-  <script>
-    if (window.opener) {
-      window.opener.postMessage({ type: 'vetrolog:auth_success' }, '*');
-    }
-    setTimeout(() => { try { window.close(); } catch(e){} }, 2000);
-  </script>
-</body>
-</html>`))
+		s.authService.ServeCallback(w, r)
 	})
 
 	// Logout: clears session
