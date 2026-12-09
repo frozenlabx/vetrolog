@@ -35,6 +35,8 @@ import { IndexAdvisor } from './components/IndexAdvisor';
 import { DataExporterModal } from './components/DataExporterModal';
 import { DryRunModal } from './components/DryRunModal';
 import { AiSettingsDialog } from './components/AiSettingsDialog';
+import { ResultContextMenu, type ContextMenuItem } from './components/ResultContextMenu';
+import { clickRowSelection, columnToText, copyText, formatValue, rowsToJson, rowsToTsv } from './resultCopy';
 import { usePlaygroundStore, PlaygroundTab } from '@/stores/usePlaygroundStore';
 import { useConnectionManagerStore } from '@/stores/useConnectionManagerStore';
 import { resolveEditTarget } from './editTarget';
@@ -43,6 +45,8 @@ import { useDatabaseStore } from '@/stores/useDatabaseStore';
 // Feature flags: Visual Plan and Index Advisor temporarily hidden per user request
 const SHOW_VISUAL_PLAN = false;
 const SHOW_INDEX_ADVISOR = false;
+
+const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 
 export function SqlPlayground() {
   const activeTab = usePlaygroundStore((s) => s.activeTab);
@@ -359,6 +363,209 @@ export function SqlPlayground() {
     }
   };
 
+  // ── Result selection & copy ────────────────────────────────────────────
+  // Row indexes refer to displayRows (after filter and sort), so a selection
+  // can span pages.
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set());
+  const [anchorRow, setAnchorRow] = useState<number | null>(null);
+  const [selectedCell, setSelectedCell] = useState<{ rowIndex: number; colName: string } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  // id makes a repeated identical notice restart its timer.
+  const [copyNotice, setCopyNotice] = useState<{ text: string; id: number } | null>(null);
+  const showCopyNotice = useCallback((text: string) => setCopyNotice({ text, id: Date.now() }), []);
+
+  // A new result, filter or sort changes what the indexes point to.
+  useEffect(() => {
+    setSelectedRows(new Set());
+    setAnchorRow(null);
+    setSelectedCell(null);
+    setContextMenu(null);
+  }, [displayRows]);
+
+  useEffect(() => {
+    if (!copyNotice) return;
+    const t = setTimeout(() => setCopyNotice(null), 1600);
+    return () => clearTimeout(t);
+  }, [copyNotice]);
+
+  const copyToClipboard = useCallback(
+    async (text: string, notice: string) => {
+      const ok = await copyText(text);
+      showCopyNotice(ok ? notice : 'Copy failed');
+    },
+    [showCopyNotice]
+  );
+
+  const rowsAt = useCallback(
+    (indexes: Iterable<number>) =>
+      [...indexes].sort((a, b) => a - b).map((i) => displayRows[i]).filter((r): r is Record<string, unknown> => !!r),
+    [displayRows]
+  );
+
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+  const copyRows = useCallback(
+    (indexes: Iterable<number>, format: 'tsv' | 'tsv-header' | 'json') => {
+      const list = rowsAt(indexes);
+      if (list.length === 0) return;
+      const text =
+        format === 'json' ? rowsToJson(list, colNames) : rowsToTsv(list, colNames, format === 'tsv-header');
+      void copyToClipboard(text, `Copied ${plural(list.length, 'row')}${format === 'json' ? ' as JSON' : ''}`);
+    },
+    [rowsAt, colNames, copyToClipboard]
+  );
+
+  const copyColumn = useCallback(
+    (col: string, indexes?: Iterable<number>) => {
+      const list = indexes ? rowsAt(indexes) : displayRows;
+      void copyToClipboard(columnToText(list, col), `Copied ${plural(list.length, 'value')} of ${col}`);
+    },
+    [rowsAt, displayRows, copyToClipboard]
+  );
+
+  // What Cmd/Ctrl+C copies: the selected rows, else the selected cell.
+  const selectionText = (): { text: string; notice: string } | null => {
+    if (selectedRows.size > 0) {
+      const list = rowsAt(selectedRows);
+      return { text: rowsToTsv(list, colNames), notice: `Copied ${plural(list.length, 'row')}` };
+    }
+    if (selectedCell) {
+      const row = displayRows[selectedCell.rowIndex];
+      if (row) return { text: formatValue(row[selectedCell.colName]), notice: `Copied ${selectedCell.colName}` };
+    }
+    return null;
+  };
+
+  const hasTextSelection = () => {
+    const sel = window.getSelection();
+    return !!sel && !sel.isCollapsed && sel.toString().length > 0;
+  };
+
+  const handleRowNumberClick = (e: React.MouseEvent, rowIndex: number) => {
+    const next = clickRowSelection(selectedRows, anchorRow, rowIndex, {
+      shift: e.shiftKey,
+      toggle: e.metaKey || e.ctrlKey,
+    });
+    setSelectedRows(next.selected);
+    setAnchorRow(next.anchor);
+    setSelectedCell(null);
+  };
+
+  const selectAllRows = () => {
+    setSelectedRows(new Set(displayRows.map((_, i) => i)));
+    setAnchorRow(0);
+    setSelectedCell(null);
+  };
+
+  const clearSelection = () => {
+    setSelectedRows(new Set());
+    setAnchorRow(null);
+    setSelectedCell(null);
+  };
+
+  const handleGridKeyDown = (e: React.KeyboardEvent) => {
+    const target = e.target as HTMLElement;
+    if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
+    const mod = e.metaKey || e.ctrlKey;
+    const key = e.key.toLowerCase();
+    if (mod && key === 'c') {
+      if (hasTextSelection()) return; // the user selected text: copy that
+      const sel = selectionText();
+      if (!sel) return;
+      e.preventDefault();
+      void copyToClipboard(sel.text, sel.notice);
+    } else if (mod && key === 'a') {
+      if (displayRows.length === 0) return;
+      e.preventDefault();
+      selectAllRows();
+    } else if (e.key === 'Escape') {
+      clearSelection();
+    }
+  };
+
+  // Edit > Copy from a menu (or a host that sends "copy" instead of keys).
+  const handleGridCopy = (e: React.ClipboardEvent) => {
+    if (hasTextSelection()) return;
+    const sel = selectionText();
+    if (!sel) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', sel.text);
+    showCopyNotice(sel.notice);
+  };
+
+  const rowMenuItems = (targetRows: number[]): ContextMenuItem[] => {
+    const n = targetRows.length;
+    const what = n === 1 ? 'row' : `${n} rows`;
+    return [
+      { label: `Copy ${what}`, hint: `${MOD_KEY}C`, onSelect: () => copyRows(targetRows, 'tsv') },
+      { label: `Copy ${what} with headers`, onSelect: () => copyRows(targetRows, 'tsv-header') },
+      { label: `Copy ${what} as JSON`, onSelect: () => copyRows(targetRows, 'json') },
+    ];
+  };
+
+  // Right-click on a row keeps a multi-row selection that includes it;
+  // otherwise it acts on that row alone.
+  const rowsForContext = (rowIndex: number) =>
+    selectedRows.has(rowIndex) ? [...selectedRows].sort((a, b) => a - b) : [rowIndex];
+
+  const openCellMenu = (e: React.MouseEvent, rowIndex: number, col: string) => {
+    e.preventDefault();
+    const targetRows = rowsForContext(rowIndex);
+    if (!selectedRows.has(rowIndex)) {
+      setSelectedRows(new Set());
+      setAnchorRow(null);
+      setSelectedCell({ rowIndex, colName: col });
+    }
+    const row = displayRows[rowIndex];
+    const n = targetRows.length;
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          label: 'Copy value',
+          hint: selectedRows.has(rowIndex) ? undefined : `${MOD_KEY}C`,
+          onSelect: () => void copyToClipboard(formatValue(row?.[col]), `Copied ${col}`),
+        },
+        ...rowMenuItems(targetRows).map((item, i) => (i === 0 ? { ...item, separatorBefore: true } : item)),
+        {
+          label: n === 1 ? `Copy "${col}" of this row` : `Copy "${col}" of ${n} rows`,
+          separatorBefore: true,
+          onSelect: () => copyColumn(col, targetRows),
+        },
+        { label: `Copy entire "${col}" column`, onSelect: () => copyColumn(col) },
+      ],
+    });
+  };
+
+  const openRowMenu = (e: React.MouseEvent, rowIndex: number) => {
+    e.preventDefault();
+    const targetRows = rowsForContext(rowIndex);
+    if (!selectedRows.has(rowIndex)) {
+      setSelectedRows(new Set([rowIndex]));
+      setAnchorRow(rowIndex);
+      setSelectedCell(null);
+    }
+    setContextMenu({ x: e.clientX, y: e.clientY, items: rowMenuItems(targetRows) });
+  };
+
+  const openColumnMenu = (e: React.MouseEvent, col: string) => {
+    e.preventDefault();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: `Copy entire "${col}" column`, onSelect: () => copyColumn(col) },
+        ...(selectedRows.size > 0
+          ? [{ label: `Copy "${col}" of ${plural(selectedRows.size, 'selected row')}`, onSelect: () => copyColumn(col, selectedRows) }]
+          : []),
+        { label: 'Copy column name', onSelect: () => void copyToClipboard(col, `Copied ${col}`) },
+      ],
+    });
+  };
+
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
   // Drag resizer mouse handlers
   const handleSplitterMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -564,6 +771,15 @@ export function SqlPlayground() {
                       </div>
                     )}
 
+                    {copyNotice && (
+                      <span role="status" className="flex items-center gap-1 text-emerald-500 font-medium">
+                        <Check className="size-3" />
+                        {copyNotice.text}
+                      </span>
+                    )}
+                    {!copyNotice && selectedRows.size > 0 && (
+                      <span className="text-primary font-medium">{selectedRows.size} selected</span>
+                    )}
                     <span>
                       {filterText ? `${displayRows.length} / ${rows.length} rows` : `${rows.length} rows`}
                     </span>
@@ -609,19 +825,30 @@ export function SqlPlayground() {
 
                 {/* Data Grid with Sortable Columns */}
                 {colNames.length > 0 ? (
-                  <div className="flex-1 min-h-0 overflow-auto">
+                  <div
+                    className="flex-1 min-h-0 overflow-auto outline-none"
+                    tabIndex={0}
+                    onKeyDown={handleGridKeyDown}
+                    onCopy={handleGridCopy}
+                    aria-label="Query results"
+                  >
                     <table className="w-full border-collapse text-left text-xs font-mono">
                       <thead className="sticky top-0 bg-card/95 backdrop-blur-xs border-b border-border z-10 select-none">
                         <tr>
-                          <th className="px-3 py-1.5 w-12 text-muted-foreground font-semibold border-r border-border/30 text-center">
+                          <th
+                            onClick={() => (selectedRows.size === displayRows.length && displayRows.length > 0 ? clearSelection() : selectAllRows())}
+                            className="px-3 py-1.5 w-12 text-muted-foreground hover:text-foreground font-semibold border-r border-border/30 text-center cursor-pointer hover:bg-muted/30"
+                            title={`Select all rows (${MOD_KEY}A)`}
+                          >
                             #
                           </th>
                           {colNames.map((col) => (
                             <th
                               key={col}
                               onClick={() => handleSort(col)}
+                              onContextMenu={(e) => openColumnMenu(e, col)}
                               className="px-3 py-1.5 text-muted-foreground hover:text-foreground font-semibold border-r border-border/30 whitespace-nowrap cursor-pointer hover:bg-muted/30 transition-colors"
-                              title="Click to sort by this column"
+                              title="Click to sort · right-click to copy the column"
                             >
                               <div className="flex items-center gap-1.5">
                                 <span>{col}</span>
@@ -650,8 +877,24 @@ export function SqlPlayground() {
                           paginatedRows.map((row, pIdx) => {
                             const globalRowIdx = pageSize === -1 ? pIdx : (currentPage - 1) * pageSize + pIdx;
                             return (
-                              <tr key={globalRowIdx} className="hover:bg-muted/30 group">
-                                <td className="px-3 py-1.5 text-muted-foreground/60 text-center border-r border-border/20 select-none">
+                              <tr
+                                key={globalRowIdx}
+                                aria-selected={selectedRows.has(globalRowIdx)}
+                                className={`group ${selectedRows.has(globalRowIdx) ? 'bg-primary/15 hover:bg-primary/20' : 'hover:bg-muted/30'}`}
+                              >
+                                <td
+                                  onMouseDown={(e) => {
+                                    if (e.shiftKey) e.preventDefault(); // no text selection on Shift-click
+                                  }}
+                                  onClick={(e) => handleRowNumberClick(e, globalRowIdx)}
+                                  onContextMenu={(e) => openRowMenu(e, globalRowIdx)}
+                                  className={`px-3 py-1.5 text-center border-r border-border/20 select-none cursor-pointer ${
+                                    selectedRows.has(globalRowIdx)
+                                      ? 'text-primary font-semibold'
+                                      : 'text-muted-foreground/60 hover:text-foreground'
+                                  }`}
+                                  title={`Click to select the row · Shift-click for a range · ${MOD_KEY}C to copy`}
+                                >
                                   {globalRowIdx + 1}
                                 </td>
                                 {colNames.map((col) => {
@@ -661,13 +904,26 @@ export function SqlPlayground() {
                                   const isJustEdited = justEditedCell === cellKey;
 
                                   const editable = isCellEditable(col);
+                                  const isSelectedCell =
+                                    selectedCell?.rowIndex === globalRowIdx && selectedCell?.colName === col;
 
                                   return (
                                     <td
                                       key={col}
+                                      onClick={() => {
+                                        if (isEditing) return;
+                                        setSelectedRows(new Set());
+                                        setAnchorRow(null);
+                                        setSelectedCell({ rowIndex: globalRowIdx, colName: col });
+                                      }}
                                       onDoubleClick={() => handleCellClick(globalRowIdx, col, row[col])}
+                                      onContextMenu={(e) => openCellMenu(e, globalRowIdx, col)}
                                       className={`px-3 py-1.5 border-r border-border/20 max-w-xs truncate transition-colors ${
-                                        isJustEdited ? 'bg-emerald-500/20' : ''
+                                        isJustEdited
+                                          ? 'bg-emerald-500/20'
+                                          : isSelectedCell
+                                            ? 'bg-primary/10 outline outline-1 -outline-offset-1 outline-primary'
+                                            : ''
                                       }`}
                                       title={
                                         editable
@@ -909,6 +1165,15 @@ export function SqlPlayground() {
       </div>
 
       {/* Modals & Dialogs */}
+      {contextMenu && (
+        <ResultContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          onClose={closeContextMenu}
+        />
+      )}
+
       <DataExporterModal
         isOpen={isExportOpen}
         onClose={() => setIsExportOpen(false)}
