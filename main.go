@@ -13,6 +13,7 @@ import (
 
 	"vetrolog/internal/app"
 	"vetrolog/internal/config"
+	"vetrolog/internal/core"
 	"vetrolog/internal/web"
 )
 
@@ -42,8 +43,10 @@ func main() {
 		return
 	}
 
-	// Create an instance of the modular application
-	appInstance := app.NewApp()
+	// One set of services for the whole desktop process: the Wails bindings
+	// and the in-window HTTP API must agree on connections and sign-in.
+	svcs := core.New("desktop", 8787)
+	appInstance := app.NewApp(svcs)
 
 	// Configure Wails application options
 	err := wails.Run(&options.App{
@@ -52,7 +55,7 @@ func main() {
 		Height: 800,
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
-			Handler: web.NewAPIHandler(),
+			Handler: web.NewAPIHandler(svcs),
 		},
 		BackgroundColour: &options.RGBA{R: 11, G: 15, B: 25, A: 255}, // Solid deep obsidian
 		OnStartup:        appInstance.Startup,

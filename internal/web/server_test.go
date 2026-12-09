@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"vetrolog/internal/auth"
+	"vetrolog/internal/core"
 )
 
 func TestSecurityAndAuthMiddleware(t *testing.T) {
@@ -164,3 +165,17 @@ func TestAuthAndTelemetryEndpoints(t *testing.T) {
 	}
 }
 
+// In the desktop app the in-window HTTP API must use the same services as the
+// Wails bindings, or the two disagree about connections and sign-in.
+func TestAPIHandlerUsesSharedServices(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VETROLOG_TELEMETRY", "0")
+	svcs := core.New("desktop", 8787)
+	srv := newAPIServer(svcs)
+	if srv.dbManager != svcs.Conns || srv.authService != svcs.Auth || srv.telemetry != svcs.Telemetry {
+		t.Fatal("API handler built its own services instead of sharing the app's")
+	}
+	if NewAPIHandler(svcs) == nil {
+		t.Fatal("nil handler")
+	}
+}

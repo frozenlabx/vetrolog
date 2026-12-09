@@ -2,7 +2,6 @@ package web
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +18,7 @@ import (
 
 	"vetrolog/internal/adb"
 	"vetrolog/internal/auth"
+	"vetrolog/internal/core"
 	"vetrolog/internal/db"
 	"vetrolog/internal/db/types"
 	"vetrolog/internal/telemetry"
@@ -37,7 +37,8 @@ type Server struct {
 	telemetry   *telemetry.Service
 }
 
-// NewServer initializes a web server instance
+// NewServer initializes a web server instance (the `vetrolog --web` daemon),
+// with its own process-wide services.
 func NewServer(assets embed.FS, host string, port int, token string) *Server {
 	if host == "" {
 		host = "127.0.0.1"
@@ -45,12 +46,7 @@ func NewServer(assets embed.FS, host string, port int, token string) *Server {
 	if token == "" {
 		token = generateSecureToken()
 	}
-	dbMgr, _ := db.NewConnectionManager()
-	authSvc := auth.NewService(port)
-	telSvc := telemetry.NewService("web")
-	if u := authSvc.GetCurrentUser(); u != nil {
-		telSvc.SetUserID(hashSubjectID(u.ID))
-	}
+	svcs := core.New("web", port)
 
 	return &Server{
 		host:        host,
@@ -58,18 +54,10 @@ func NewServer(assets embed.FS, host string, port int, token string) *Server {
 		token:       token,
 		assets:      assets,
 		adbServer:   adb.GetService(),
-		dbManager:   dbMgr,
-		authService: authSvc,
-		telemetry:   telSvc,
+		dbManager:   svcs.Conns,
+		authService: svcs.Auth,
+		telemetry:   svcs.Telemetry,
 	}
-}
-
-func hashSubjectID(sub string) string {
-	if sub == "" {
-		return ""
-	}
-	h := sha256.Sum256([]byte(sub))
-	return hex.EncodeToString(h[:])
 }
 
 func generateSecureToken() string {
@@ -80,27 +68,29 @@ func generateSecureToken() string {
 	return hex.EncodeToString(b)
 }
 
-// NewAPIHandler creates an http.Handler with all VetroLog API routes and CORS support
-func NewAPIHandler() http.Handler {
-	dbMgr, _ := db.NewConnectionManager()
-	authSvc := auth.NewService(8787)
-	telSvc := telemetry.NewService("desktop")
-	if u := authSvc.GetCurrentUser(); u != nil {
-		telSvc.SetUserID(hashSubjectID(u.ID))
-	}
+// NewAPIHandler creates an http.Handler with all VetroLog API routes and CORS
+// support for the desktop window. It uses the desktop app's services, so the
+// HTTP API and the Wails bindings share connections and the signed-in user.
+func NewAPIHandler(svcs *core.Services) http.Handler {
+	return newAPIServer(svcs).handler()
+}
 
-	srv := &Server{
+func newAPIServer(svcs *core.Services) *Server {
+	return &Server{
 		host:        "127.0.0.1",
 		token:       "", // In-process desktop mode: no token check needed for native Wails window
 		adbServer:   adb.GetService(),
-		dbManager:   dbMgr,
-		authService: authSvc,
-		telemetry:   telSvc,
+		dbManager:   svcs.Conns,
+		authService: svcs.Auth,
+		telemetry:   svcs.Telemetry,
 	}
+}
+
+func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
-	srv.registerAPIRoutes(mux)
-	srv.registerRemoteRoutes(mux)
-	return enableCORS(srv.authMiddleware(mux))
+	s.registerAPIRoutes(mux)
+	s.registerRemoteRoutes(mux)
+	return enableCORS(s.authMiddleware(mux))
 }
 
 // StartServer launches the HTTP server and optionally launches the browser
@@ -188,15 +178,11 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 			http.Error(w, "Missing authorization code or state parameter", http.StatusBadRequest)
 			return
 		}
-		profile, err := s.authService.HandleCallback(code, state)
+		// The auth service's sign-in hook records analytics.
+		_, err := s.authService.HandleCallback(code, state)
 		if err != nil {
 			http.Error(w, "Authentication failed: "+err.Error(), http.StatusUnauthorized)
 			return
-		}
-
-		if s.telemetry != nil {
-			s.telemetry.SetUserID(hashSubjectID(profile.ID))
-			s.telemetry.Track(telemetry.BuildUserSignedInEvent("google"))
 		}
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -18,7 +18,8 @@ import (
 	"time"
 )
 
-const (
+// Google endpoints (variables so tests can point them at a fake).
+var (
 	googleAuthEndpoint     = "https://accounts.google.com/o/oauth2/v2/auth"
 	googleTokenEndpoint    = "https://oauth2.googleapis.com/token"
 	googleUserInfoEndpoint = "https://www.googleapis.com/oauth2/v3/userinfo"
@@ -74,7 +75,8 @@ func NewService(port int) *Service {
 	return s
 }
 
-// SetOnLoginSuccess sets a hook called after successful OAuth login
+// SetOnLoginSuccess sets a hook called after every successful OAuth login,
+// whichever route (callback server or web API) completed it
 func (s *Service) SetOnLoginSuccess(fn func(profile *UserProfile)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -98,19 +100,12 @@ func (s *Service) StartCallbackServer() error {
 			return
 		}
 
-		profile, err := s.HandleCallback(code, state)
+		_, err := s.HandleCallback(code, state)
 		if err != nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
 			fmt.Fprintf(w, `<!DOCTYPE html><html><body style="font-family:sans-serif;background:#0B0F19;color:#F87171;text-align:center;padding:50px;"><h2>Authentication Failed</h2><p>%s</p></body></html>`, html.EscapeString(err.Error()))
 			return
-		}
-
-		s.mu.RLock()
-		onSuccess := s.onLoginSuccess
-		s.mu.RUnlock()
-		if onSuccess != nil {
-			onSuccess(profile)
 		}
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -347,6 +342,13 @@ func (s *Service) HandleCallback(code string, state string) (*UserProfile, error
 		AccessToken: tokenRes.AccessToken,
 		SavedAt:     time.Now().Format(time.RFC3339),
 	})
+
+	s.mu.RLock()
+	onSuccess := s.onLoginSuccess
+	s.mu.RUnlock()
+	if onSuccess != nil {
+		onSuccess(profile)
+	}
 
 	return profile, nil
 }
