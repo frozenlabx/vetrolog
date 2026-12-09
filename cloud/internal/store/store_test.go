@@ -112,6 +112,7 @@ func TestMigrationsApplyOnceAndAppRoleIsLeastPrivilege(t *testing.T) {
 		"UPDATE app.users SET name = 'A' WHERE google_sub = 'sub-1'",
 		"SELECT count(*) FROM app.users",
 		"INSERT INTO app.audit_events(action, prev_hash, hash) VALUES ('test', '\\x00', '\\x01')",
+		"SELECT count(*) FROM app.recovery_challenges", // tables from later migrations too
 	}
 	for _, s := range allowed {
 		if _, err := pool.Exec(ctx, s); err != nil {
