@@ -38,9 +38,6 @@ const (
 	reuseGrace = 30 * time.Second
 	// Device signatures must be this fresh.
 	signatureSkew = 5 * time.Minute
-	// How long a device's status is trusted from memory. Revocations made by
-	// this server clear it at once (the API runs as one machine).
-	deviceCacheTTL = 10 * time.Minute
 )
 
 // Error is a failure the client should see, with a stable code.
@@ -491,7 +488,7 @@ func (s *Service) cacheDevice(deviceID, status string) {
 			}
 		}
 	}
-	s.devices[deviceID] = cachedDevice{status: status, until: now.Add(deviceCacheTTL)}
+	s.devices[deviceID] = cachedDevice{status: status, until: now.Add(s.cfg.DeviceCacheTTL)}
 }
 
 // ForgetDevice drops a device's cached status (call after revoking it).

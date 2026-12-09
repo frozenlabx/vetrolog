@@ -10,6 +10,7 @@ import (
 	"vetrolog/cloud/internal/auth"
 	"vetrolog/cloud/internal/config"
 	"vetrolog/cloud/internal/httpx"
+	"vetrolog/cloud/internal/items"
 	"vetrolog/cloud/internal/keys"
 	"vetrolog/cloud/protocol"
 )
@@ -19,12 +20,13 @@ const maxBody = 1 << 20
 
 // Server is the API.
 type Server struct {
-	cfg  config.Config
-	log  *slog.Logger
-	pool *pgxpool.Pool // nil in tests that need no database
-	auth *auth.Service // nil when sign-in is not configured
-	keys *keys.Service // nil when auth is
-	mux  *http.ServeMux
+	cfg   config.Config
+	log   *slog.Logger
+	pool  *pgxpool.Pool  // nil in tests that need no database
+	auth  *auth.Service  // nil when sign-in is not configured
+	keys  *keys.Service  // nil when auth is
+	items *items.Service // nil when auth is
+	mux   *http.ServeMux
 }
 
 // Option customizes New.
@@ -51,10 +53,13 @@ func New(cfg config.Config, log *slog.Logger, pool *pgxpool.Pool, opts ...Option
 		}
 		s.auth = auth.NewService(pool, cfg, o.google, log)
 		s.keys = keys.NewService(pool, log, s.auth.ForgetDevice)
+		s.items = items.NewService(pool, log, items.Options{Limits: cfg.Limits, ChangeCache: cfg.ChangeCache})
+		s.keys.OnVaultChanged(s.items.Forget)
 	}
 	s.routes()
 	s.authRoutes()
 	s.keysRoutes()
+	s.itemsRoutes()
 	return s
 }
 

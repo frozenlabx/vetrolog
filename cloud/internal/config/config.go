@@ -25,16 +25,21 @@ type Config struct {
 	ClientIPHeader     string        // trusted proxy header with the client IP ("Fly-Client-IP")
 	RateLimitPerMinute int           // per client IP
 	AuthRateLimit      int           // per client IP per minute, sign-in endpoints
+	ChangeCache        bool          // answer idle sync polls from memory (only with one API instance)
 	ShutdownTimeout    time.Duration //
 	Limits             protocol.Limits
 
 	// Sign-in. Secrets: TOKEN_SIGNING_KEY, TOKEN_SIGNING_KEY_PREV,
 	// REFRESH_TOKEN_PEPPER (make them with `vetrolog-api keygen`).
-	GoogleClientIDs  []string           // accepted ID token audiences (the app's OAuth clients)
-	TokenSigningKey  ed25519.PrivateKey // signs access tokens
-	TokenVerifyKeys  []ed25519.PublicKey
-	RefreshPepper    []byte // keys the refresh-token hashes
-	AccessTokenTTL   time.Duration
+	GoogleClientIDs []string           // accepted ID token audiences (the app's OAuth clients)
+	TokenSigningKey ed25519.PrivateKey // signs access tokens
+	TokenVerifyKeys []ed25519.PublicKey
+	RefreshPepper   []byte // keys the refresh-token hashes
+	AccessTokenTTL  time.Duration
+	// DeviceCacheTTL is how long a device's status is trusted from memory.
+	// Revoking a device clears it at once on the instance that did it; with
+	// several instances (ChangeCache off) it is short.
+	DeviceCacheTTL   time.Duration
 	RefreshTTL       time.Duration // sliding
 	RefreshFamilyTTL time.Duration // absolute
 }
@@ -77,7 +82,10 @@ func Load(getenv func(string) string) (Config, error) {
 			MaxTeamMembers: 5,
 		},
 	}
-	c.AccessTokenTTL = 10 * time.Minute
+	// Long-lived access tokens and cached device status let the database
+	// sleep between an idle app's polls (Neon free tier); revocation still
+	// applies at once because the cache entry is dropped.
+	c.AccessTokenTTL = time.Hour
 	c.RefreshTTL = 30 * 24 * time.Hour
 	c.RefreshFamilyTTL = 180 * 24 * time.Hour
 	for _, id := range strings.Split(getenv("GOOGLE_CLIENT_IDS"), ",") {
@@ -111,6 +119,11 @@ func Load(getenv func(string) string) (Config, error) {
 	var err error
 	if c.RateLimitPerMinute, err = intOr(getenv("RATE_LIMIT_PER_MINUTE"), 120); err != nil {
 		return c, fmt.Errorf("RATE_LIMIT_PER_MINUTE: %w", err)
+	}
+	c.ChangeCache = getenv("CHANGE_CACHE") != "off"
+	c.DeviceCacheTTL = time.Hour
+	if !c.ChangeCache {
+		c.DeviceCacheTTL = time.Minute
 	}
 	if c.AuthRateLimit, err = intOr(getenv("AUTH_RATE_LIMIT_PER_MINUTE"), 30); err != nil {
 		return c, fmt.Errorf("AUTH_RATE_LIMIT_PER_MINUTE: %w", err)

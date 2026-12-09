@@ -38,7 +38,11 @@ Sign-ins, sign-outs and token theft are recorded in a hash-chained audit log.
 | `cmd/vetrolog-api` | `serve` (default) and `migrate` commands |
 | `internal/config` | settings from the environment |
 | `internal/httpx` | middleware: request ids, logging, security headers, body limit, version gate, rate limit, RFC 9457 errors |
+| `internal/auth` | Google sign-in, tokens, sessions |
+| `internal/keys` | encryption setup, recovery, devices, vault key rotation |
+| `internal/items` | encrypted items: changes, batched writes, history, snapshots, quotas |
 | `internal/server` | routes |
+| `cloudtest` | the real API in-process, for the app's tests |
 | `internal/store` | Postgres pool and migration runner |
 | `migrations` | numbered SQL files, embedded in the binary |
 | `protocol` | wire types shared with the app (no crypto) |
@@ -72,6 +76,7 @@ VETROLOG_TEST_DATABASE_URL=$DATABASE_URL go test -race ./...
 | `CLIENT_IP_HEADER` | — | Trusted proxy header with the client IP (`Fly-Client-IP` on Fly) |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Per client IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Per client IP, sign-in and token refresh endpoints |
+| `CHANGE_CACHE` | on | Answer idle sync polls and device checks from memory so the database can sleep. Set `off` when running more than one API instance |
 | `GOOGLE_CLIENT_IDS` | — | Comma-separated OAuth client ids whose ID tokens are accepted (the app's Desktop and Web clients) |
 | `TOKEN_SIGNING_KEY` | — | Ed25519 seed, base64. **Secret.** From `vetrolog-api keygen` |
 | `TOKEN_SIGNING_KEY_PREV` | — | The previous key while rotating (tokens it signed stay valid) |
@@ -111,7 +116,9 @@ The project has no budget, so the public instance is built to cost nothing:
 - **Neon sleeps when unused.** Its free plan counts compute hours, and the
   database only sleeps when nobody is connected, so: health checks never
   query it, the pool keeps no idle connections, and nothing polls it on a
-  timer. (Later: "anything new?" sync polls are answered from memory.)
+  timer. "Anything new?" sync polls are answered from memory, and access
+  tokens and device status last an hour, so an open but idle app wakes the
+  database about once an hour, not every minute.
 - **Quotas** per user on the public instance (see `GET /v1/meta`): 1,000
   items, 64 KiB per item, 10 MiB total, 10 versions / 14 days of history,
   teams of up to 5. `SIGNUPS_OPEN=false` pauses new sign-ups if the instance

@@ -33,6 +33,7 @@ var (
 		"This device is waiting for approval. Approve it on another signed-in device, or use your recovery key.")
 	errNotSetUp = auth.Fail(http.StatusConflict, protocol.CodeNotSetUp, "Encryption is not set up for this account yet.")
 	errNotFound = auth.Fail(http.StatusNotFound, protocol.CodeNotFound, "No such device.")
+	errNoVault  = auth.Fail(http.StatusNotFound, protocol.CodeNotFound, "No such vault.")
 )
 
 func badGrant(detail string) error {
@@ -49,8 +50,14 @@ type Service struct {
 	log  *slog.Logger
 	// forgetDevice drops a device's cached status after it is revoked.
 	forgetDevice func(deviceID string)
+	// vaultChanged drops a vault's cached state after its key rotates.
+	vaultChanged func(vaultID string)
 	now          func() time.Time
 }
+
+// OnVaultChanged sets the hook called after a vault's key version changes
+// (items.Service.Forget).
+func (s *Service) OnVaultChanged(fn func(vaultID string)) { s.vaultChanged = fn }
 
 // NewService builds the service; forgetDevice is auth.Service.ForgetDevice.
 func NewService(pool *pgxpool.Pool, log *slog.Logger, forgetDevice func(string)) *Service {
@@ -271,6 +278,22 @@ func (s *Service) Keys(ctx context.Context, p *auth.Principal) (*protocol.Keys, 
 		}
 		if out.Grants, err = collectGrants(rows); err != nil {
 			return err
+		}
+
+		out.KeyChain = []protocol.KeyChainEntry{}
+		if p.DeviceStatus == protocol.DeviceActive {
+			rows, err = tx.Query(ctx, `SELECT c.vault_id::text, c.key_version, c.wrapped_key FROM app.vault_key_chain c
+				JOIN app.vaults v ON v.id = c.vault_id WHERE v.owner_user_id = $1 ORDER BY c.vault_id, c.key_version`, p.UserID)
+			if err != nil {
+				return err
+			}
+			if out.KeyChain, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (protocol.KeyChainEntry, error) {
+				var e protocol.KeyChainEntry
+				err := r.Scan(&e.VaultID, &e.KeyVersion, &e.Sealed)
+				return e, err
+			}); err != nil {
+				return err
+			}
 		}
 
 		q := "SELECT " + deviceColumns + " FROM app.devices WHERE user_id = $1 ORDER BY created_at"
@@ -563,4 +586,138 @@ func (s *Service) RotateRecovery(ctx context.Context, p *auth.Principal, req pro
 		}
 		return audit.Append(ctx, tx, audit.Event{UserID: p.UserID, DeviceID: p.DeviceID, Action: "recovery.rotated"})
 	})
+}
+
+// BeginRotation starts replacing a vault's key (after a device is removed):
+// the new version is wrapped to every active device and the recovery key,
+// and the old key is sealed under the new one for history. From now on,
+// writes must use the new version; the caller re-encrypts every item and
+// then calls CommitRotation.
+func (s *Service) BeginRotation(ctx context.Context, p *auth.Principal, vaultID string, req protocol.RotationBeginRequest) error {
+	if err := requireActive(p); err != nil {
+		return err
+	}
+	if _, err := uuid.Parse(vaultID); err != nil {
+		return errNoVault
+	}
+	if kv, ok := protocol.EnvelopeKeyVersion(req.Chain); !ok || kv != req.NewKeyVersion || len(req.Chain) > protocol.MaxChainSize {
+		return invalid("The old key must be sealed under the new key version.")
+	}
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		var owner string
+		var current int
+		var rotating bool
+		err := tx.QueryRow(ctx, "SELECT coalesce(owner_user_id::text, ''), current_key_version, rotating FROM app.vaults WHERE id = $1 FOR UPDATE",
+			vaultID).Scan(&owner, &current, &rotating)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != p.UserID) {
+			return errNoVault
+		}
+		if err != nil {
+			return err
+		}
+		if rotating {
+			return auth.Fail(http.StatusConflict, protocol.CodeRotationInProgress,
+				"This vault's key is already being replaced. Finish that first.")
+		}
+		if req.NewKeyVersion != current+1 {
+			return invalid(fmt.Sprintf("The new key version must be %d.", current+1))
+		}
+
+		// Exactly one grant to each active device, and one to the recovery key.
+		want := map[string]bool{}
+		rows, err := tx.Query(ctx, "SELECT id::text FROM app.devices WHERE user_id = $1 AND status = 'active'", p.UserID)
+		if err != nil {
+			return err
+		}
+		active, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, id := range active {
+			want[protocol.GranteeDevice+"/"+id] = true
+		}
+		var hasRecovery bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM app.recovery WHERE user_id = $1)", p.UserID).Scan(&hasRecovery); err != nil {
+			return err
+		}
+		if hasRecovery {
+			want[protocol.GranteeRecovery+"/"+p.UserID] = true
+		}
+		signer, err := signKeyOf(ctx, tx, p.DeviceID)
+		if err != nil {
+			return err
+		}
+		if len(req.Grants) != len(want) {
+			return badGrant(fmt.Sprintf("Expected the new key wrapped to each of %d active device(s) and the recovery key.", len(active)))
+		}
+		for _, g := range req.Grants {
+			k := g.GranteeType + "/" + g.GranteeID
+			switch {
+			case !want[k]:
+				return badGrant("A wrapped key is for an unknown, removed or repeated recipient.")
+			case g.VaultID != vaultID || g.KeyVersion != req.NewKeyVersion:
+				return badGrant("A wrapped key is for the wrong vault or key version.")
+			case len(g.WrappedKey) < 8 || len(g.WrappedKey) > protocol.MaxWrappedKeySize || !bytes.HasPrefix(g.WrappedKey, []byte("VW")):
+				return badGrant("A wrapped key is malformed.")
+			case !protocol.VerifyGrant(signer, g):
+				return badGrant("A wrapped key's signature does not verify.")
+			}
+			delete(want, k)
+		}
+		if err := insertGrants(ctx, tx, req.Grants, p.DeviceID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO app.vault_key_chain(vault_id, key_version, wrapped_key) VALUES ($1, $2, $3)",
+			vaultID, current, req.Chain); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE app.vaults SET current_key_version = $2, rotating = true WHERE id = $1", vaultID, req.NewKeyVersion); err != nil {
+			return err
+		}
+		return audit.Append(ctx, tx, audit.Event{UserID: p.UserID, DeviceID: p.DeviceID, Action: "vault.rotation_started", Target: vaultID})
+	})
+	if err == nil && s.vaultChanged != nil {
+		s.vaultChanged(vaultID)
+	}
+	return err
+}
+
+// CommitRotation ends a rotation once no item uses an older key version.
+func (s *Service) CommitRotation(ctx context.Context, p *auth.Principal, vaultID string) error {
+	if err := requireActive(p); err != nil {
+		return err
+	}
+	if _, err := uuid.Parse(vaultID); err != nil {
+		return errNoVault
+	}
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		var owner string
+		var current int
+		var rotating bool
+		err := tx.QueryRow(ctx, "SELECT coalesce(owner_user_id::text, ''), current_key_version, rotating FROM app.vaults WHERE id = $1 FOR UPDATE",
+			vaultID).Scan(&owner, &current, &rotating)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != p.UserID) {
+			return errNoVault
+		}
+		if err != nil || !rotating {
+			return err
+		}
+		var left int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM app.items WHERE vault_id = $1 AND NOT deleted AND key_version < $2",
+			vaultID, current).Scan(&left); err != nil {
+			return err
+		}
+		if left > 0 {
+			return auth.Fail(http.StatusConflict, protocol.CodeRotationIncomplete,
+				fmt.Sprintf("%d item(s) still use the old key.", left))
+		}
+		if _, err := tx.Exec(ctx, "UPDATE app.vaults SET rotating = false WHERE id = $1", vaultID); err != nil {
+			return err
+		}
+		return audit.Append(ctx, tx, audit.Event{UserID: p.UserID, DeviceID: p.DeviceID, Action: "vault.rotation_done", Target: vaultID})
+	})
+	if err == nil && s.vaultChanged != nil {
+		s.vaultChanged(vaultID)
+	}
+	return err
 }

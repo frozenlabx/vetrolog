@@ -94,6 +94,8 @@ type Keys struct {
 	Vaults               []Vault        `json:"vaults"`
 	Grants               []WrappedGrant `json:"grants"` // wrapped to this device
 	Devices              []DevicePublic `json:"devices"`
+	// Older key versions, each sealed under the next (read history).
+	KeyChain []KeyChainEntry `json:"key_chain"`
 }
 
 // ApproveDeviceRequest is POST /v1/devices/{id}/approve: the current vault
