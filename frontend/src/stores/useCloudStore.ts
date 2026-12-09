@@ -14,6 +14,8 @@ type Busy =
   | 'rotate'
   | 'devices'
   | 'sync'
+  | 'export'
+  | 'deleteAccount'
   | `device:${string}`
   | null;
 
@@ -36,6 +38,8 @@ interface CloudState {
   rotateRecoveryKey: () => Promise<void>;
   loadDevices: () => Promise<void>;
   syncNow: () => Promise<void>;
+  exportAccount: () => Promise<boolean>;
+  deleteAccount: (confirm: string) => Promise<boolean>;
   approveDevice: (id: string, fingerprint: string) => Promise<boolean>;
   denyDevice: (id: string) => Promise<void>;
   /** Resolves to true when the device had the keys; null on failure. */
@@ -188,6 +192,17 @@ export const useCloudStore = create<CloudState>((set, get) => {
       } finally {
         if (get().busy === 'sync') set({ busy: null });
       }
+    },
+
+    exportAccount: async () => (await run('export', () => cloudApi.exportAccount())) === true,
+
+    deleteAccount: async (confirm) => {
+      const ok = await run('deleteAccount', async () => {
+        await cloudApi.deleteAccount(confirm);
+        set({ status: await cloudApi.status(), devices: [], recoveryKey: null });
+        return true;
+      });
+      return ok === true;
     },
 
     loadDevices: async () => {

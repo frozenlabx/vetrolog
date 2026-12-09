@@ -156,6 +156,20 @@ func (c *Client) Logout(ctx context.Context, access string) error {
 	return c.do(ctx, "POST", "/v1/auth/logout", access, nil, nil, nil)
 }
 
+// DeleteAccount deletes the account; confirm is its email address.
+func (c *Client) DeleteAccount(ctx context.Context, access, confirm string) error {
+	return c.do(ctx, "POST", "/v1/me/delete", access, nil, protocol.DeleteAccountRequest{Confirm: confirm}, nil)
+}
+
+// ExportAccount returns everything the server stores about the account.
+func (c *Client) ExportAccount(ctx context.Context, access string) (*protocol.AccountExport, error) {
+	var out protocol.AccountExport
+	if err := c.do(ctx, "GET", "/v1/me/export", access, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Keys returns the device's view of the account's keys and devices.
 func (c *Client) Keys(ctx context.Context, access string) (*protocol.Keys, error) {
 	var k protocol.Keys

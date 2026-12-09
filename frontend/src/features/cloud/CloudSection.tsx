@@ -6,6 +6,7 @@ import { DevicesList, SecurityCode } from './DevicesList';
 import { ConfirmRecoveryForm, RecoverForm, RecoveryKeyPanel } from './RecoveryKeyPanel';
 import { SyncStatusCard } from './SyncStatusCard';
 import { ConflictsList, RestorePoint } from './SyncExtras';
+import { AccountData } from './AccountData';
 
 function Card({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'ok' | 'primary' }) {
   const cls =
@@ -344,6 +345,7 @@ export function CloudSection() {
           <span>Replace recovery key</span>
         </Button>
       </div>
+      <AccountData />
       {signOutCard}
     </div>
   );

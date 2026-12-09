@@ -161,6 +161,33 @@ export const cloudApi = {
     await post('/api/cloud/conflicts/dismiss', { id });
   },
 
+  /**
+   * Saves everything VetroLog Cloud stores about the account to a file the
+   * user picks (desktop) or downloads it (browser). False if cancelled.
+   */
+  exportAccount: async (): Promise<boolean> => {
+    const filename = 'vetrolog-cloud-export.json';
+    if (isWailsApp()) {
+      const json = await AppBindings.CloudExportAccount();
+      return (await AppBindings.SaveExportFile(filename, '*.json', json)) !== '';
+    }
+    const res = await apiFetch('/api/cloud/export');
+    if (!res.ok) await jsonOrThrow(res);
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    return true;
+  },
+
+  /** Deletes the cloud account; confirm is the account's email address. */
+  deleteAccount: async (confirm: string): Promise<void> => {
+    if (isWailsApp()) return AppBindings.CloudDeleteAccount(confirm);
+    await post('/api/cloud/delete-account', { confirm });
+  },
+
   /** Returns the Google sign-in URL to open. */
   beginSignIn: async (): Promise<string> => {
     if (isWailsApp()) return AppBindings.CloudBeginSignIn();

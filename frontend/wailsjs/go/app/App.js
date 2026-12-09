@@ -86,12 +86,20 @@ export function CloudConflicts() {
   return window['go']['app']['App']['CloudConflicts']();
 }
 
+export function CloudDeleteAccount(arg1) {
+  return window['go']['app']['App']['CloudDeleteAccount'](arg1);
+}
+
 export function CloudDenyDevice(arg1) {
   return window['go']['app']['App']['CloudDenyDevice'](arg1);
 }
 
 export function CloudDismissConflict(arg1) {
   return window['go']['app']['App']['CloudDismissConflict'](arg1);
+}
+
+export function CloudExportAccount() {
+  return window['go']['app']['App']['CloudExportAccount']();
 }
 
 export function CloudHistory(arg1, arg2) {

@@ -50,9 +50,13 @@ export function CloudConfirmRecoveryKey(arg1:string):Promise<void>;
 
 export function CloudConflicts():Promise<Array<cloud.Conflict>>;
 
+export function CloudDeleteAccount(arg1:string):Promise<void>;
+
 export function CloudDenyDevice(arg1:string):Promise<void>;
 
 export function CloudDismissConflict(arg1:string):Promise<void>;
+
+export function CloudExportAccount():Promise<string>;
 
 export function CloudHistory(arg1:string,arg2:string):Promise<Array<cloud.HistoryEntry>>;
 

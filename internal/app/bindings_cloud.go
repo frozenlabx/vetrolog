@@ -74,6 +74,22 @@ func (a *App) CloudDismissConflict(id string) error {
 	return a.cloud.DismissConflict(ctx, id)
 }
 
+// CloudExportAccount returns (as JSON) everything VetroLog Cloud stores
+// about the account; the UI saves it with SaveExportFile.
+func (a *App) CloudExportAccount() (string, error) {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	b, err := a.cloud.ExportAccount(ctx)
+	return string(b), err
+}
+
+// CloudDeleteAccount deletes the cloud account; confirm is its email.
+func (a *App) CloudDeleteAccount(confirm string) error {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	return a.cloud.DeleteAccount(ctx, confirm)
+}
+
 // CloudBeginSignIn returns the Google URL to open; poll CloudStatus.
 func (a *App) CloudBeginSignIn() (string, error) {
 	ctx, cancel := cloudCtx()

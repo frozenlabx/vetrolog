@@ -584,3 +584,91 @@ func TestConflictsList(t *testing.T) {
 		t.Fatal("deleted conflict copy still listed")
 	}
 }
+
+func TestDeleteAndExportAccount(t *testing.T) {
+	srv, laptop, desktop := twoDevices(t)
+	ctx := context.Background()
+	sum, _ := laptop.conns.Save(pgConn("ledger"))
+	laptop.sync()
+	email := laptop.svc.Status().User.Email
+
+	// Someone else's account must not be touched.
+	bob := newDevice(t, srv)
+	bob.signIn("bob")
+	rk, err := bob.svc.SetupEncryption(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.svc.ConfirmRecoveryKey(ctx, rk); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = bob.conns.Save(pgConn("bobs"))
+	bob.sync()
+
+	// A device that is only signed in (e.g. a stolen Google account) can
+	// neither export nor delete.
+	stranger := newDevice(t, srv)
+	stranger.signIn("ann")
+	if _, err := stranger.svc.ExportAccount(ctx); err == nil {
+		t.Fatal("pending device exported the account")
+	}
+	if err := stranger.svc.DeleteAccount(ctx, email); err == nil {
+		t.Fatal("pending device deleted the account")
+	}
+
+	raw, err := laptop.svc.ExportAccount(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exp protocol.AccountExport
+	if err := json.Unmarshal(raw, &exp); err != nil {
+		t.Fatal(err)
+	}
+	if exp.User.Email != email || len(exp.Devices) != 3 || len(exp.Vaults) != 1 || len(exp.Vaults[0].Items) == 0 || len(exp.Events) == 0 {
+		t.Fatalf("export: user %+v, %d devices, %d vaults, %d events", exp.User, len(exp.Devices), len(exp.Vaults), len(exp.Events))
+	}
+	if bytes.Contains(raw, []byte("s3cret-ledger")) || bytes.Contains(raw, []byte("bobs")) {
+		t.Fatal("export holds plaintext or another account's data")
+	}
+
+	if err := laptop.svc.DeleteAccount(ctx, "someone@else.example"); err == nil || !laptop.svc.Status().SignedIn {
+		t.Fatalf("wrong confirmation: %v", err)
+	}
+	if err := laptop.svc.DeleteAccount(ctx, " "+strings.ToUpper(email)+" "); err != nil {
+		t.Fatal(err)
+	}
+	if laptop.svc.Status().SignedIn {
+		t.Fatal("still signed in after deleting the account")
+	}
+	if laptop.conn(sum.ID) == nil {
+		t.Fatal("local data removed with the cloud account")
+	}
+	_ = desktop.svc.SyncNow(ctx)
+	_, _ = desktop.svc.Refresh(ctx)
+	if desktop.svc.Status().SignedIn {
+		t.Fatal("other device still signed in to a deleted account")
+	}
+	bob.sync()
+	if raw, err := bob.svc.ExportAccount(ctx); err != nil || !bytes.Contains(raw, []byte(`"items"`)) {
+		t.Fatalf("other account damaged: %v", err)
+	}
+
+	// Signing in again starts a new, empty account; local data uploads to it.
+	laptop.signIn("ann")
+	if st := laptop.svc.Status(); st.SetupDone || st.Device.Status != protocol.DeviceActive {
+		t.Fatalf("new account: %+v", st)
+	}
+	rk, err = laptop.svc.SetupEncryption(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.svc.ConfirmRecoveryKey(ctx, rk); err != nil {
+		t.Fatal(err)
+	}
+	laptop.sync()
+	raw, _ = laptop.svc.ExportAccount(ctx)
+	_ = json.Unmarshal(raw, &exp)
+	if len(exp.Vaults) != 1 || len(exp.Vaults[0].Items) == 0 {
+		t.Fatalf("local data not uploaded to the new account: %+v", exp.Vaults)
+	}
+}

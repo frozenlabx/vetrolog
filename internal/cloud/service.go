@@ -666,6 +666,48 @@ func (s *Service) SignOut(ctx context.Context) error {
 	return nil
 }
 
+// DeleteAccount deletes the VetroLog Cloud account and everything stored in
+// it, after the user typed the account's email address (confirm). Data on
+// this device stays; other devices are signed out. Only an approved device
+// can do it.
+func (s *Service) DeleteAccount(ctx context.Context, confirm string) error {
+	if !s.Available() {
+		return ErrNotConfigured
+	}
+	s.op.Lock()
+	defer s.op.Unlock()
+	if err := s.call(ctx, func(access string) error { return s.api.DeleteAccount(ctx, access, confirm) }); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session != nil {
+		_ = s.opts.Secrets.Delete(accountSecret(s.session.User.ID))
+		_ = s.opts.Secrets.DeleteKey(accountSecret(s.session.User.ID))
+	}
+	s.clearLocked(true)
+	s.lastError = ""
+	return nil
+}
+
+// ExportAccount returns, as indented JSON, everything VetroLog Cloud stores
+// about the account (item contents stay encrypted).
+func (s *Service) ExportAccount(ctx context.Context) ([]byte, error) {
+	if !s.Available() {
+		return nil, ErrNotConfigured
+	}
+	s.op.Lock()
+	defer s.op.Unlock()
+	var out *protocol.AccountExport
+	if err := s.call(ctx, func(access string) (err error) {
+		out, err = s.api.ExportAccount(ctx, access)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(out, "", "  ")
+}
+
 // ---- encryption setup and recovery ---------------------------------------
 
 // activeLocked checks this device may use keys. Caller holds s.mu.

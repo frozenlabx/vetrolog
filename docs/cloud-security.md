@@ -133,6 +133,14 @@ in again makes a new device that must be approved.
 4. The UI reminds the user to change the database passwords that device
    could see.
 
+**Your data, your call.** An approved device can download everything the
+server stores about the account (device list, encrypted items, the account's
+audit log) and can delete the account. Deleting needs the account's email
+address typed in, and removes the account, its devices, keys, items and
+history at once; the audit log keeps that it happened, by id only. A device
+that is only signed in (say, with a stolen Google account) can do neither.
+Local data stays on each device.
+
 **Ordering and rollback.** Every change carries a hybrid logical clock
 timestamp inside its ciphertext. Devices refuse a "new" version older than
 one they already hold (rollback by the server), and refuse timestamps more

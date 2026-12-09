@@ -99,6 +99,24 @@ func (s *Server) registerCloudRoutes(mux *http.ServeMux) {
 			return map[string]int{"restored": n}, err
 		})
 	})
+	mux.HandleFunc("GET /api/cloud/export", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		b, err := s.cloud.ExportAccount(ctx)
+		if err != nil {
+			cloudError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="vetrolog-cloud-export.json"`)
+		_, _ = w.Write(b)
+	})
+	mux.HandleFunc("POST /api/cloud/delete-account", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Confirm string `json:"confirm"`
+		}
+		s.cloudWithBody(w, r, &req, func(ctx context.Context) (any, error) { return nil, s.cloud.DeleteAccount(ctx, req.Confirm) })
+	})
 	run("GET /api/cloud/workspaces", func(ctx context.Context) (any, error) {
 		return s.cloud.Workspaces()
 	})
