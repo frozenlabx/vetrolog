@@ -122,6 +122,10 @@ export function CloudStatus() {
   return window['go']['app']['App']['CloudStatus']();
 }
 
+export function CloudSyncNow() {
+  return window['go']['app']['App']['CloudSyncNow']();
+}
+
 export function DeleteConnection(arg1) {
   return window['go']['app']['App']['DeleteConnection'](arg1);
 }

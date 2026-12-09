@@ -22,6 +22,14 @@ func (a *App) CloudRefresh() (cloud.Status, error) {
 	return a.cloud.Refresh(ctx)
 }
 
+// CloudSyncNow syncs right away and returns the new state.
+func (a *App) CloudSyncNow() (cloud.Status, error) {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	err := a.cloud.SyncNow(ctx)
+	return a.cloud.Status(), err
+}
+
 // CloudBeginSignIn returns the Google URL to open; poll CloudStatus.
 func (a *App) CloudBeginSignIn() (string, error) {
 	ctx, cancel := cloudCtx()

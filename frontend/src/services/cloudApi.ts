@@ -16,6 +16,16 @@ export interface CloudDevice {
   keyChanged: boolean;
 }
 
+export interface CloudSyncStatus {
+  /** This device syncs (signed in, approved, recovery key confirmed). */
+  ready: boolean;
+  syncing: boolean;
+  lastSyncAt?: string;
+  lastError?: string;
+  /** Changes received from other devices; lists reload when it moves. */
+  changes: number;
+}
+
 export interface CloudStatus {
   available: boolean;
   signedIn: boolean;
@@ -28,6 +38,7 @@ export interface CloudStatus {
   rotationPending: boolean;
   offline: boolean;
   error?: string;
+  sync: CloudSyncStatus;
 }
 
 export const emptyCloudStatus: CloudStatus = {
@@ -39,6 +50,7 @@ export const emptyCloudStatus: CloudStatus = {
   unlocked: false,
   rotationPending: false,
   offline: false,
+  sync: { ready: false, syncing: false, changes: 0 },
 };
 
 async function jsonOrThrow<T>(res: Response): Promise<T> {
@@ -58,7 +70,10 @@ const post = async <T>(path: string, body?: unknown): Promise<T> =>
     })
   );
 
-const asStatus = (s: unknown): CloudStatus => ({ ...emptyCloudStatus, ...(s as Partial<CloudStatus>) });
+const asStatus = (s: unknown): CloudStatus => {
+  const st = { ...emptyCloudStatus, ...(s as Partial<CloudStatus>) };
+  return { ...st, sync: { ...emptyCloudStatus.sync, ...(st.sync ?? {}) } };
+};
 
 /** VetroLog Cloud, through the Wails bindings (desktop) or the local HTTP API (web / VS Code). */
 export const cloudApi = {
@@ -70,6 +85,12 @@ export const cloudApi = {
   refresh: async (): Promise<CloudStatus> => {
     if (isWailsApp()) return asStatus(await AppBindings.CloudRefresh());
     return asStatus(await post('/api/cloud/refresh'));
+  },
+
+  /** Syncs now; the result (or why it failed) is in status.sync. */
+  syncNow: async (): Promise<CloudStatus> => {
+    if (isWailsApp()) return asStatus(await AppBindings.CloudSyncNow());
+    return asStatus(await post('/api/cloud/sync'));
   },
 
   /** Returns the Google sign-in URL to open. */

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"vetrolog/cloud/protocol"
@@ -69,7 +70,10 @@ func (c *Client) do(ctx context.Context, method, path, bearer string, hdr map[st
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base.JoinPath(path).String(), body)
+	p, query, _ := strings.Cut(path, "?")
+	u := c.base.JoinPath(p)
+	u.RawQuery = query
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return err
 	}
@@ -197,4 +201,40 @@ func (c *Client) RevokeDevice(ctx context.Context, access, id string) (*protocol
 // RenameDevice renames a device.
 func (c *Client) RenameDevice(ctx context.Context, access, id, name string) error {
 	return c.do(ctx, "PATCH", "/v1/devices/"+url.PathEscape(id), access, nil, protocol.RenameDeviceRequest{Name: name}, nil)
+}
+
+func vaultPath(vaultID string) string { return "/v1/vaults/" + url.PathEscape(vaultID) }
+
+// Changes returns the vault's items changed after seq since.
+func (c *Client) Changes(ctx context.Context, access, vaultID string, since int64) (*protocol.Changes, error) {
+	var ch protocol.Changes
+	return &ch, c.do(ctx, "GET", vaultPath(vaultID)+"/changes?since="+strconv.FormatInt(since, 10), access, nil, nil, &ch)
+}
+
+// Batch writes items. idemKey makes a retry of the same batch safe.
+func (c *Client) Batch(ctx context.Context, access, vaultID, idemKey string, req protocol.BatchRequest) (*protocol.BatchResult, error) {
+	var r protocol.BatchResult
+	return &r, c.do(ctx, "POST", vaultPath(vaultID)+"/batch", access, map[string]string{protocol.IdempotencyKeyHeader: idemKey}, req, &r)
+}
+
+// Versions returns an item's history, newest first.
+func (c *Client) Versions(ctx context.Context, access, vaultID, itemID string) ([]protocol.ItemVersion, error) {
+	var v []protocol.ItemVersion
+	return v, c.do(ctx, "GET", vaultPath(vaultID)+"/items/"+url.PathEscape(itemID)+"/versions", access, nil, nil, &v)
+}
+
+// Snapshot returns the vault as it was at a time.
+func (c *Client) Snapshot(ctx context.Context, access, vaultID string, at time.Time) (*protocol.Snapshot, error) {
+	var s protocol.Snapshot
+	return &s, c.do(ctx, "GET", vaultPath(vaultID)+"/snapshot?at="+url.QueryEscape(at.UTC().Format(time.RFC3339)), access, nil, nil, &s)
+}
+
+// BeginRotation starts replacing a vault's key.
+func (c *Client) BeginRotation(ctx context.Context, access, vaultID string, req protocol.RotationBeginRequest) error {
+	return c.do(ctx, "POST", vaultPath(vaultID)+"/rotation/begin", access, nil, req, nil)
+}
+
+// CommitRotation ends a key rotation.
+func (c *Client) CommitRotation(ctx context.Context, access, vaultID string) error {
+	return c.do(ctx, "POST", vaultPath(vaultID)+"/rotation/commit", access, nil, nil, nil)
 }

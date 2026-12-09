@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -23,6 +24,26 @@ import (
 type DB struct {
 	sql  *sql.DB
 	path string
+
+	hookMu  sync.Mutex
+	onWrite func()
+}
+
+// SetOnWrite sets a function called after every local change the user
+// makes (not after changes written by sync), e.g. to schedule a sync.
+func (d *DB) SetOnWrite(fn func()) {
+	d.hookMu.Lock()
+	defer d.hookMu.Unlock()
+	d.onWrite = fn
+}
+
+func (d *DB) wrote() {
+	d.hookMu.Lock()
+	fn := d.onWrite
+	d.hookMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // migrations[i] upgrades the schema from version i to i+1. Append only.
@@ -61,6 +82,19 @@ var migrations = []string{
 		updated_at INTEGER NOT NULL,        -- unix ms
 		sync_dirty INTEGER NOT NULL DEFAULT 1
 	);`,
+	// v4: cloud sync state: which server item each local record is, the
+	// revision and clock last synced, and the last synced copy (encrypted;
+	// the base of three-way merges).
+	`CREATE TABLE sync_items (
+		item_id  TEXT PRIMARY KEY,
+		vault_id TEXT NOT NULL,
+		kind     TEXT NOT NULL,
+		local_id TEXT NOT NULL,
+		rev      INTEGER NOT NULL,
+		hlc      TEXT NOT NULL,
+		base     BLOB
+	);
+	CREATE UNIQUE INDEX sync_items_by_local ON sync_items(vault_id, kind, local_id);`,
 }
 
 // Open opens (creating if needed) the database at path and brings its schema

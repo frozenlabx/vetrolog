@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { useCloudStore } from '@/stores/useCloudStore';
 import { DevicesList, SecurityCode } from './DevicesList';
 import { ConfirmRecoveryForm, RecoverForm, RecoveryKeyPanel } from './RecoveryKeyPanel';
+import { SyncStatusCard } from './SyncStatusCard';
 
 function Card({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'ok' | 'primary' }) {
   const cls =
@@ -316,11 +317,16 @@ export function CloudSection() {
           </Button>
         </div>
         <Text>
-          Only your approved devices hold the keys. Connection and saved-query sync is rolling out in the next update;
-          your devices and keys are ready for it.
+          Your connections (with their passwords), saved queries and theme sync between your approved devices. Only they
+          hold the keys. Local SQLite files, SSH key and certificate paths, and AI settings stay on each device.
         </Text>
+        {status.recoveryConfirmed ? (
+          <SyncStatusCard />
+        ) : (
+          <Text>Sync starts once you confirm your recovery key above.</Text>
+        )}
         {status.rotationPending && (
-          <Text>A removed device may still hold your keys; they'll be replaced automatically when sync starts.</Text>
+          <Text>A removed device may still hold your keys; they're replaced on the next sync.</Text>
         )}
       </Card>
 

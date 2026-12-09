@@ -29,6 +29,7 @@ import (
 
 // Server handles the HTTP REST API and serves the embedded React frontend
 type Server struct {
+	svcs        *core.Services // nil in the desktop window (main owns them)
 	host        string
 	port        int
 	token       string
@@ -54,6 +55,7 @@ func NewServer(assets embed.FS, host string, port int, token string) *Server {
 	svcs := core.New("web", port)
 
 	return &Server{
+		svcs:        svcs,
 		host:        host,
 		port:        port,
 		token:       token,
@@ -110,6 +112,8 @@ func (s *Server) handler() http.Handler {
 // StartServer launches the HTTP server and optionally launches the browser
 func StartServer(assets embed.FS, host string, port int, token string, openBrowser bool) error {
 	srv := NewServer(assets, host, port, token)
+	srv.svcs.StartSync()
+	defer srv.svcs.Close()
 	mux := http.NewServeMux()
 
 	// Register API routes

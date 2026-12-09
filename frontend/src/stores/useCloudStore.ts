@@ -13,6 +13,7 @@ type Busy =
   | 'recover'
   | 'rotate'
   | 'devices'
+  | 'sync'
   | `device:${string}`
   | null;
 
@@ -34,6 +35,7 @@ interface CloudState {
   recoverWithKey: (typed: string) => Promise<boolean>;
   rotateRecoveryKey: () => Promise<void>;
   loadDevices: () => Promise<void>;
+  syncNow: () => Promise<void>;
   approveDevice: (id: string, fingerprint: string) => Promise<boolean>;
   denyDevice: (id: string) => Promise<void>;
   /** Resolves to true when the device had the keys; null on failure. */
@@ -174,6 +176,18 @@ export const useCloudStore = create<CloudState>((set, get) => {
         const key = await cloudApi.rotateRecoveryKey();
         set({ recoveryKey: key, status: await cloudApi.status() });
       });
+    },
+
+    syncNow: async () => {
+      set({ busy: 'sync', error: null });
+      try {
+        set({ status: await cloudApi.syncNow() });
+      } catch {
+        // Why it failed is in status.sync.lastError.
+        await cloudApi.status().then((status) => set({ status })).catch(() => {});
+      } finally {
+        if (get().busy === 'sync') set({ busy: null });
+      }
     },
 
     loadDevices: async () => {

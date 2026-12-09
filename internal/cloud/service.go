@@ -119,9 +119,10 @@ type Status struct {
 	Unlocked          bool        `json:"unlocked"`
 	// RotationPending: a revoked device may still hold the vault keys;
 	// they are rotated once sync is available.
-	RotationPending bool   `json:"rotationPending"`
-	Offline         bool   `json:"offline"`
-	Error           string `json:"error,omitempty"`
+	RotationPending bool       `json:"rotationPending"`
+	Offline         bool       `json:"offline"`
+	Error           string     `json:"error,omitempty"`
+	Sync            SyncStatus `json:"sync"`
 }
 
 // Service is one process's view of VetroLog Cloud. Safe for concurrent use.
@@ -144,6 +145,11 @@ type Service struct {
 	memPins    map[string]string
 	now        func() time.Time
 	rotatePend bool
+
+	sync       *SyncOptions
+	nudgeCh    chan struct{}
+	leaseOwner string
+	syncStatus SyncStatus
 }
 
 type pendingSignIn struct {
@@ -168,7 +174,7 @@ func New(opts Options) (*Service, error) {
 	}
 	s.api = c
 	if opts.KV != nil {
-		if v, ok, _ := opts.KV.GetKV(context.Background(), "cloud.rotation_pending"); ok && v == "1" {
+		if v, ok, _ := opts.KV.GetKV(context.Background(), kvRotationPending); ok && v == "1" {
 			s.rotatePend = true
 		}
 	}
@@ -278,7 +284,7 @@ func (s *Service) Status() Status {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Available: true, Offline: s.offline, Error: s.lastError, RotationPending: s.rotatePend}
+	st := Status{Available: true, Offline: s.offline, Error: s.lastError, RotationPending: s.rotatePend, Sync: s.syncStatus}
 	now := s.now()
 	for n, p := range s.pending {
 		if now.After(p.expires) {
@@ -338,9 +344,13 @@ func (s *Service) Refresh(ctx context.Context) (Status, error) {
 		return Status{}, ErrNotConfigured
 	}
 	s.op.Lock()
-	defer s.op.Unlock()
 	err := s.refreshKeys(ctx)
-	return s.Status(), err
+	s.op.Unlock()
+	st := s.Status()
+	if err == nil && st.Unlocked && st.RecoveryConfirmed && !st.Sync.Ready {
+		s.Nudge() // just approved: start syncing
+	}
+	return st, err
 }
 
 // refreshKeys loads Keys and unwraps the grants. Caller holds s.op.
@@ -406,6 +416,35 @@ func (s *Service) unwrapLocked(ctx context.Context) {
 		}
 		s.vaultKeys[g.VaultID][vk.Version] = vk
 	}
+	// Older key versions are sealed under the next one: walk down the chain.
+	for progress := true; progress; {
+		progress = false
+		for _, e := range s.keys.KeyChain {
+			keys := s.vaultKeys[e.VaultID]
+			if keys == nil {
+				continue
+			}
+			v := uint32(e.KeyVersion)
+			next, ok := keys[v+1]
+			if _, have := keys[v]; have || !ok {
+				continue
+			}
+			raw, err := crypto.OpenItem(next, chainRef(e.VaultID, v), e.Sealed)
+			if err != nil {
+				log.Printf("[Cloud] could not open old vault key (vault %s v%d)", e.VaultID, v)
+				continue
+			}
+			if old, err := crypto.VaultKeyFromBytes(v, raw); err == nil {
+				keys[v] = old
+				progress = true
+			}
+		}
+	}
+}
+
+// chainRef is where an old vault key version is sealed under the next one.
+func chainRef(vaultID string, oldVersion uint32) crypto.ItemRef {
+	return crypto.ItemRef{VaultID: vaultID, ItemID: fmt.Sprintf("keychain/%d", oldVersion), ItemType: protocol.TypeVaultKey}
 }
 
 // VaultKey returns a vault's key of the given version, if this device has it.
@@ -581,6 +620,7 @@ func (s *Service) CompleteSignIn(ctx context.Context, idToken, nonce string) err
 	if err := s.refreshKeys(ctx); err != nil {
 		log.Printf("[Cloud] signed in; loading keys failed: %v", err)
 	}
+	s.Nudge()
 	return nil
 }
 
@@ -778,6 +818,7 @@ func (s *Service) ConfirmRecoveryKey(ctx context.Context, typed string) error {
 	if err := s.call(ctx, func(access string) error { return s.api.ConfirmRecovery(ctx, access) }); err != nil {
 		return err
 	}
+	defer s.Nudge()
 	return s.refreshKeys(ctx)
 }
 
@@ -866,6 +907,7 @@ func (s *Service) RecoverWithKey(ctx context.Context, typed string) error {
 			return errors.New("The recovered keys could not be verified, so they were not used. Please contact support before using cloud sync.")
 		}
 	}
+	go s.Nudge()
 	return nil
 }
 
@@ -1076,10 +1118,13 @@ func (s *Service) RevokeDevice(ctx context.Context, deviceID string) (bool, erro
 		s.rotatePend = true
 		s.mu.Unlock()
 		if s.opts.KV != nil {
-			_ = s.opts.KV.SetKV(ctx, "cloud.rotation_pending", "1")
+			_ = s.opts.KV.SetKV(ctx, kvRotationPending, "1")
 		}
 	}
 	_ = s.refreshKeys(ctx)
+	if r.RotationRequired {
+		s.Nudge()
+	}
 	return r.RotationRequired, nil
 }
 

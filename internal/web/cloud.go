@@ -48,6 +48,10 @@ func (s *Server) registerCloudRoutes(mux *http.ServeMux) {
 	run("POST /api/cloud/refresh", func(ctx context.Context) (any, error) {
 		return s.cloud.Refresh(ctx)
 	})
+	run("POST /api/cloud/sync", func(ctx context.Context) (any, error) {
+		err := s.cloud.SyncNow(ctx)
+		return s.cloud.Status(), err
+	})
 	run("POST /api/cloud/sign-in", func(ctx context.Context) (any, error) {
 		u, err := s.cloud.BeginSignIn(ctx)
 		return map[string]string{"url": u}, err

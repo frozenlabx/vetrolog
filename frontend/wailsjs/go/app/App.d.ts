@@ -68,6 +68,8 @@ export function CloudSignOut():Promise<void>;
 
 export function CloudStatus():Promise<cloud.Status>;
 
+export function CloudSyncNow():Promise<cloud.Status>;
+
 export function DeleteConnection(arg1:string):Promise<void>;
 
 export function DeleteRow(arg1:string,arg2:string,arg3:string):Promise<boolean>;
