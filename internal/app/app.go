@@ -2,13 +2,12 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"sync"
 
 	"vetrolog/internal/auth"
 	"vetrolog/internal/broadcaster"
 	"vetrolog/internal/config"
+	"vetrolog/internal/core"
 	"vetrolog/internal/db"
 	"vetrolog/internal/discovery"
 	"vetrolog/internal/server"
@@ -31,28 +30,17 @@ type App struct {
 	authService *auth.Service
 }
 
-// NewApp creates a new App struct with initialized subsystems
-func NewApp() *App {
+// NewApp creates a new App struct with initialized subsystems. svcs are the
+// process-wide services, shared with the in-window HTTP API.
+func NewApp(svcs *core.Services) *App {
 	cfg := config.DefaultConfig()
 	b := broadcaster.NewBroadcaster()
 	batcher := broadcaster.NewMutationBatcher(b, cfg.BatchFlushWindow, cfg.MaxBatchSize)
 	srv := server.NewServer(cfg, b, batcher)
 	upd := updater.NewService()
-	tel := telemetry.NewService("desktop")
-	dbMgr, _ := db.NewConnectionManager()
-	authSvc := auth.NewService(8787)
-	authSvc.SetOnLoginSuccess(func(profile *auth.UserProfile) {
-		if tel != nil {
-			h := sha256.Sum256([]byte(profile.ID))
-			tel.SetUserID(hex.EncodeToString(h[:]))
-			tel.Track(telemetry.BuildUserSignedInEvent("google"))
-		}
-	})
-
-	if u := authSvc.GetCurrentUser(); u != nil {
-		h := sha256.Sum256([]byte(u.ID))
-		tel.SetUserID(hex.EncodeToString(h[:]))
-	}
+	tel := svcs.Telemetry
+	dbMgr := svcs.Conns
+	authSvc := svcs.Auth
 
 	return &App{
 		config:      cfg,
