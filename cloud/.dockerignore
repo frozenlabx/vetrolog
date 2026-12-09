@@ -1,0 +1,8 @@
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!migrations/
+!protocol/
+**/*_test.go

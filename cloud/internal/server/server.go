@@ -1,0 +1,73 @@
+// Package server wires the API's routes and middleware.
+package server
+
+import (
+	"log/slog"
+	"net/http"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"vetrolog/cloud/internal/config"
+	"vetrolog/cloud/internal/httpx"
+	"vetrolog/cloud/protocol"
+)
+
+// maxBody bounds request bodies; sync batches (later) set their own limit.
+const maxBody = 1 << 20
+
+// Server is the API.
+type Server struct {
+	cfg  config.Config
+	log  *slog.Logger
+	pool *pgxpool.Pool // nil in tests that need no database
+	mux  *http.ServeMux
+}
+
+// New builds the API handler.
+func New(cfg config.Config, log *slog.Logger, pool *pgxpool.Pool) *Server {
+	s := &Server{cfg: cfg, log: log, pool: pool, mux: http.NewServeMux()}
+	s.routes()
+	return s
+}
+
+// Handler is the API with all middleware applied.
+func (s *Server) Handler() http.Handler {
+	return httpx.Chain(s.mux,
+		httpx.Recover(s.log),
+		httpx.WithRequestID,
+		httpx.Logging(s.log),
+		httpx.SecurityHeaders,
+		httpx.MaxBody(maxBody),
+		httpx.VersionGate(s.cfg.MinClientVersion),
+		httpx.RateLimit(s.cfg.RateLimitPerMinute, s.cfg.ClientIPHeader),
+	)
+}
+
+func (s *Server) routes() {
+	// Liveness and readiness never touch the database: Fly checks them
+	// every 30 s, which would keep Neon awake (and use up its free hours).
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	s.mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if s.pool == nil {
+			httpx.WriteProblem(w, r, http.StatusServiceUnavailable, "not_ready", "The database is not configured.")
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+
+	s.mux.HandleFunc("GET /v1/meta", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, protocol.Meta{
+			APIVersion:       protocol.APIVersion,
+			MinClientVersion: s.cfg.MinClientVersion,
+			SignupsOpen:      s.cfg.SignupsOpen,
+			Limits:           s.cfg.Limits,
+		})
+	})
+
+	// Anything else is a JSON 404, not Go's text one.
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteProblem(w, r, http.StatusNotFound, "not_found", "No such endpoint.")
+	})
+}

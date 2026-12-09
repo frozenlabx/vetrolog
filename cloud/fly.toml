@@ -1,0 +1,44 @@
+# Fly.io config for the public VetroLog Cloud API (free plan: one small
+# machine in Singapore, next to Neon's ap-southeast-1). Deploy from cloud/:
+#   fly deploy
+app = "vetrolog-api"
+primary_region = "sin"
+kill_signal = "SIGTERM"
+kill_timeout = "20s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  # Runs before the new version starts; uses MIGRATE_DATABASE_URL.
+  release_command = "/vetrolog-api migrate"
+
+[env]
+  ADDR = ":8080"
+  CLIENT_IP_HEADER = "Fly-Client-IP"
+  MIN_CLIENT_VERSION = "1.6.0"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stop the machine when nobody is using it, start it on the next request
+  # (about a second). Keeps the bill inside the free allowance.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250
+
+  # /healthz never touches the database, so checks don't wake Neon.
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
