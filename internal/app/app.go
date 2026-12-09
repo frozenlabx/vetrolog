@@ -30,6 +30,7 @@ type App struct {
 	dbManager   *db.ConnectionManager
 	authService *auth.Service
 	queries     *localstore.SavedQueryRepo
+	prefs       *localstore.PrefsRepo
 }
 
 // NewApp creates a new App struct with initialized subsystems. svcs are the
@@ -46,6 +47,7 @@ func NewApp(svcs *core.Services) *App {
 
 	return &App{
 		queries:     svcs.SavedQueries,
+		prefs:       svcs.Prefs,
 		config:      cfg,
 		broadcaster: b,
 		batcher:     batcher,
