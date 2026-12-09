@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vetrolog/cloud/internal/auth"
 	"vetrolog/cloud/internal/config"
 	"vetrolog/cloud/internal/httpx"
 	"vetrolog/cloud/protocol"
@@ -20,13 +21,36 @@ type Server struct {
 	cfg  config.Config
 	log  *slog.Logger
 	pool *pgxpool.Pool // nil in tests that need no database
+	auth *auth.Service // nil when sign-in is not configured
 	mux  *http.ServeMux
 }
 
-// New builds the API handler.
-func New(cfg config.Config, log *slog.Logger, pool *pgxpool.Pool) *Server {
+// Option customizes New.
+type Option func(*options)
+
+type options struct{ google auth.IDTokenVerifier }
+
+// WithIDTokenVerifier replaces Google's ID token verification (tests).
+func WithIDTokenVerifier(v auth.IDTokenVerifier) Option {
+	return func(o *options) { o.google = v }
+}
+
+// New builds the API. Sign-in is enabled when there is a database and
+// cfg.CheckAuth passes.
+func New(cfg config.Config, log *slog.Logger, pool *pgxpool.Pool, opts ...Option) *Server {
+	var o options
+	for _, f := range opts {
+		f(&o)
+	}
 	s := &Server{cfg: cfg, log: log, pool: pool, mux: http.NewServeMux()}
+	if pool != nil && cfg.CheckAuth() == nil {
+		if o.google == nil {
+			o.google = auth.NewGoogleVerifier(cfg.GoogleClientIDs, auth.GoogleIssuer, auth.GoogleJWKSURL)
+		}
+		s.auth = auth.NewService(pool, cfg, o.google, log)
+	}
 	s.routes()
+	s.authRoutes()
 	return s
 }
 

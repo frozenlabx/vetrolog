@@ -4,6 +4,8 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
@@ -24,6 +26,34 @@ type Config struct {
 	RateLimitPerMinute int           // per client IP
 	ShutdownTimeout    time.Duration //
 	Limits             protocol.Limits
+
+	// Sign-in. Secrets: TOKEN_SIGNING_KEY, TOKEN_SIGNING_KEY_PREV,
+	// REFRESH_TOKEN_PEPPER (make them with `vetrolog-api keygen`).
+	GoogleClientIDs  []string           // accepted ID token audiences (the app's OAuth clients)
+	TokenSigningKey  ed25519.PrivateKey // signs access tokens
+	TokenVerifyKeys  []ed25519.PublicKey
+	RefreshPepper    []byte // keys the refresh-token hashes
+	AccessTokenTTL   time.Duration
+	RefreshTTL       time.Duration // sliding
+	RefreshFamilyTTL time.Duration // absolute
+}
+
+// CheckAuth reports what is missing for sign-in to work.
+func (c Config) CheckAuth() error {
+	var missing []string
+	if len(c.GoogleClientIDs) == 0 {
+		missing = append(missing, "GOOGLE_CLIENT_IDS")
+	}
+	if c.TokenSigningKey == nil {
+		missing = append(missing, "TOKEN_SIGNING_KEY")
+	}
+	if len(c.RefreshPepper) == 0 {
+		missing = append(missing, "REFRESH_TOKEN_PEPPER")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("sign-in is not configured: set %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // Load reads the configuration with getenv (os.Getenv in production).
@@ -46,6 +76,37 @@ func Load(getenv func(string) string) (Config, error) {
 			MaxTeamMembers: 5,
 		},
 	}
+	c.AccessTokenTTL = 10 * time.Minute
+	c.RefreshTTL = 30 * 24 * time.Hour
+	c.RefreshFamilyTTL = 180 * 24 * time.Hour
+	for _, id := range strings.Split(getenv("GOOGLE_CLIENT_IDS"), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			c.GoogleClientIDs = append(c.GoogleClientIDs, id)
+		}
+	}
+	if v := getenv("TOKEN_SIGNING_KEY"); v != "" {
+		seed, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return c, errors.New("TOKEN_SIGNING_KEY must be 32 bytes, base64 (use `vetrolog-api keygen`)")
+		}
+		c.TokenSigningKey = ed25519.NewKeyFromSeed(seed)
+		c.TokenVerifyKeys = append(c.TokenVerifyKeys, c.TokenSigningKey.Public().(ed25519.PublicKey))
+	}
+	if v := getenv("TOKEN_SIGNING_KEY_PREV"); v != "" { // still accepted while rotating
+		seed, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return c, errors.New("TOKEN_SIGNING_KEY_PREV must be 32 bytes, base64")
+		}
+		c.TokenVerifyKeys = append(c.TokenVerifyKeys, ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+	}
+	if v := getenv("REFRESH_TOKEN_PEPPER"); v != "" {
+		p, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || len(p) < 32 {
+			return c, errors.New("REFRESH_TOKEN_PEPPER must be at least 32 bytes, base64 (use `vetrolog-api keygen`)")
+		}
+		c.RefreshPepper = p
+	}
+
 	var err error
 	if c.RateLimitPerMinute, err = intOr(getenv("RATE_LIMIT_PER_MINUTE"), 120); err != nil {
 		return c, fmt.Errorf("RATE_LIMIT_PER_MINUTE: %w", err)

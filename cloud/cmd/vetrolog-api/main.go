@@ -2,12 +2,15 @@
 //
 //	vetrolog-api serve     run the API (default)
 //	vetrolog-api migrate   apply database migrations, then exit
+//	vetrolog-api keygen    print new random secrets for TOKEN_SIGNING_KEY and REFRESH_TOKEN_PEPPER
 //
 // All settings come from the environment; see cloud/README.md.
 package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -35,6 +38,8 @@ func main() {
 		err = serve(log)
 	case "migrate":
 		err = migrate(log)
+	case "keygen":
+		err = keygen()
 	default:
 		err = fmt.Errorf("unknown command %q (want serve or migrate)", cmd)
 	}
@@ -42,6 +47,17 @@ func main() {
 		log.Error("fatal", "command", cmd, "error", err)
 		os.Exit(1)
 	}
+}
+
+// keygen prints fresh secrets, for `fly secrets set`. Nothing is stored.
+func keygen() error {
+	b := make([]byte, 64)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	fmt.Printf("TOKEN_SIGNING_KEY=%s\n", base64.StdEncoding.EncodeToString(b[:32]))
+	fmt.Printf("REFRESH_TOKEN_PEPPER=%s\n", base64.StdEncoding.EncodeToString(b[32:]))
+	return nil
 }
 
 func migrate(log *slog.Logger) error {
@@ -85,6 +101,9 @@ func serve(log *slog.Logger) error {
 			return err
 		}
 		defer pool.Close()
+		if err := cfg.CheckAuth(); err != nil {
+			log.Warn("sign-in disabled", "reason", err.Error())
+		}
 		api = server.New(srvCfg, log, pool)
 	}
 
