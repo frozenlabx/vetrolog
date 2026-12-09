@@ -15,7 +15,10 @@ import {
   EyeOff,
   Terminal,
   Link2,
+  History,
 } from 'lucide-react';
+import { HistoryDialog } from '@/features/cloud/HistoryDialog';
+import { useCloudStore } from '@/stores/useCloudStore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -85,6 +88,8 @@ export function ConnectionManagerModal({ isOpen, onClose }: ConnectionManagerMod
 
   const [searchFilter, setSearchFilter] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const syncReady = useCloudStore((s) => s.status.sync.ready);
+  const [showHistory, setShowHistory] = useState(false);
   const [formConfig, setFormConfig] = useState<ConnectionConfig>(DEFAULT_CONFIG);
   const [showPassword, setShowPassword] = useState(false);
   const [showSshPassword, setShowSshPassword] = useState(false);
@@ -329,6 +334,19 @@ export function ConnectionManagerModal({ isOpen, onClose }: ConnectionManagerMod
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+      {showHistory && selectedId && (
+        <HistoryDialog
+          kind="connection"
+          id={selectedId}
+          name={formConfig.name || 'connection'}
+          onClose={() => setShowHistory(false)}
+          onRestored={async () => {
+            await loadSavedConnections();
+            const full = await getSavedConnection(selectedId);
+            if (full) setFormConfig(full);
+          }}
+        />
+      )}
       <div className="w-full max-w-4xl h-[650px] bg-card border border-border/80 rounded-xl shadow-2xl flex flex-col overflow-hidden">
         {/* Top Header */}
         <div className="h-12 border-b border-border/70 px-4 flex items-center justify-between bg-muted/40 shrink-0">
@@ -753,6 +771,18 @@ export function ConnectionManagerModal({ isOpen, onClose }: ConnectionManagerMod
                   >
                     <Trash2 className="size-3.5" />
                     <span>Delete</span>
+                  </Button>
+                )}
+                {selectedId && syncReady && formConfig.engine !== 'sqlite' && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowHistory(true)}
+                    className="h-8 text-xs gap-1.5 text-muted-foreground"
+                    title="Earlier versions kept by VetroLog Cloud"
+                  >
+                    <History className="size-3.5" />
+                    <span>History</span>
                   </Button>
                 )}
               </div>

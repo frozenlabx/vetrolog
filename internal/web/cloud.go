@@ -23,6 +23,8 @@ func cloudError(w http.ResponseWriter, err error) {
 		status = http.StatusServiceUnavailable
 	case errors.Is(err, cloud.ErrNotSignedIn):
 		status = http.StatusUnauthorized
+	case errors.Is(err, cloud.ErrSyncOff), errors.Is(err, cloud.ErrChangedMeanwhile):
+		status = http.StatusConflict
 	case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 600:
 		status = ae.Status
 	}
@@ -72,6 +74,42 @@ func (s *Server) registerCloudRoutes(mux *http.ServeMux) {
 	run("POST /api/cloud/recovery/rotate", func(ctx context.Context) (any, error) {
 		k, err := s.cloud.RotateRecoveryKey(ctx)
 		return map[string]string{"recoveryKey": k}, err
+	})
+	mux.HandleFunc("GET /api/cloud/history", func(w http.ResponseWriter, r *http.Request) {
+		cloudRespond(w, r, func(ctx context.Context) (any, error) {
+			return s.cloud.History(ctx, r.URL.Query().Get("kind"), r.URL.Query().Get("id"))
+		})
+	})
+	mux.HandleFunc("POST /api/cloud/history/restore", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+			Rev  int64  `json:"rev"`
+		}
+		s.cloudWithBody(w, r, &req, func(ctx context.Context) (any, error) {
+			return nil, s.cloud.RestoreVersion(ctx, req.Kind, req.ID, req.Rev)
+		})
+	})
+	mux.HandleFunc("POST /api/cloud/restore-snapshot", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			At time.Time `json:"at"`
+		}
+		s.cloudWithBody(w, r, &req, func(ctx context.Context) (any, error) {
+			n, err := s.cloud.RestoreSnapshot(ctx, req.At)
+			return map[string]int{"restored": n}, err
+		})
+	})
+	run("GET /api/cloud/workspaces", func(ctx context.Context) (any, error) {
+		return s.cloud.Workspaces()
+	})
+	run("GET /api/cloud/conflicts", func(ctx context.Context) (any, error) {
+		return s.cloud.Conflicts(ctx)
+	})
+	mux.HandleFunc("POST /api/cloud/conflicts/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		s.cloudWithBody(w, r, &req, func(ctx context.Context) (any, error) { return nil, s.cloud.DismissConflict(ctx, req.ID) })
 	})
 	mux.HandleFunc("POST /api/cloud/recovery/confirm", func(w http.ResponseWriter, r *http.Request) {
 		var req keyReq

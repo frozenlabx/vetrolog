@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bookmark, Folder, Loader2, Search, Trash2, X } from 'lucide-react';
+import { Bookmark, Folder, History, Loader2, Search, Trash2, X } from 'lucide-react';
 import { useSavedQueriesStore } from '@/stores/useSavedQueriesStore';
+import { useCloudStore } from '@/stores/useCloudStore';
+import { HistoryDialog } from '@/features/cloud/HistoryDialog';
 import type { SavedQuery } from '@/services/savedQueriesApi';
 
 interface SavedQueriesPanelProps {
@@ -25,6 +27,8 @@ export function SavedQueriesPanel({ onOpen }: SavedQueriesPanelProps) {
 
   const [search, setSearch] = useState('');
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const syncReady = useCloudStore((s) => s.status.sync.ready);
+  const [historyOf, setHistoryOf] = useState<SavedQuery | null>(null);
 
   useEffect(() => {
     if (!loaded) void load();
@@ -49,6 +53,15 @@ export function SavedQueriesPanel({ onOpen }: SavedQueriesPanelProps) {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
+      {historyOf && (
+        <HistoryDialog
+          kind="saved_query"
+          id={historyOf.id}
+          name={historyOf.name}
+          onClose={() => setHistoryOf(null)}
+          onRestored={() => void load()}
+        />
+      )}
       <div className="px-4 pt-3 pb-2 shrink-0">
         <div className="relative">
           <Search className="size-3 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
@@ -135,6 +148,21 @@ export function SavedQueriesPanel({ onOpen }: SavedQueriesPanelProps) {
                           </button>
                         </span>
                       ) : (
+                        <>
+                        {syncReady && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setHistoryOf(q);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 hover:text-foreground"
+                            aria-label={`History of ${q.name}`}
+                            title="Earlier versions"
+                          >
+                            <History className="size-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -146,6 +174,7 @@ export function SavedQueriesPanel({ onOpen }: SavedQueriesPanelProps) {
                         >
                           <Trash2 className="size-3" />
                         </button>
+                        </>
                       )}
                     </div>
                   </div>

@@ -45,6 +45,8 @@ type SyncStatus struct {
 	// Changes counts changes received from other devices; the UI reloads
 	// its lists when it moves.
 	Changes int64 `json:"changes"`
+	// Conflicts counts conflict copies to review (see Conflicts).
+	Conflicts int `json:"conflicts"`
 }
 
 // Sync timing.
@@ -81,7 +83,14 @@ var kindTypes = map[string]string{
 	localstore.KindConnection: protocol.TypeConnection,
 	localstore.KindSavedQuery: protocol.TypeSavedQuery,
 	localstore.KindPref:       protocol.TypeSetting,
+	localstore.KindWorkspace:  protocol.TypeWorkspaceState,
 }
+
+// workspaceInterval is how often open tabs upload on the automatic schedule.
+const workspaceInterval = 5 * time.Minute
+
+// kvConflicts lists conflict copies the user hasn't looked at yet.
+const kvConflicts = "sync.conflicts"
 
 func kindOfType(t string) string {
 	for k, v := range kindTypes {
@@ -176,7 +185,7 @@ func (s *Service) RunSync(ctx context.Context) {
 			}
 		case <-timer.C:
 		}
-		err := s.SyncNow(ctx)
+		err := s.syncOnce(ctx, true)
 		switch {
 		case errors.Is(err, api.ErrOffline):
 			wait = min(max(wait*2, syncInterval), syncMaxBackoff)
@@ -193,6 +202,12 @@ var errNotReady = errors.New("not ready to sync")
 // nil without doing anything when this device can't sync yet, or another
 // VetroLog process on this computer is syncing.
 func (s *Service) SyncNow(ctx context.Context) error {
+	return s.syncOnce(ctx, false)
+}
+
+// syncOnce is SyncNow; auto: on the background schedule (open tabs upload
+// at most every workspaceInterval).
+func (s *Service) syncOnce(ctx context.Context, auto bool) error {
 	if !s.Available() {
 		return ErrNotConfigured
 	}
@@ -222,7 +237,7 @@ func (s *Service) SyncNow(ctx context.Context) error {
 	s.syncStatus.Syncing = true
 	s.mu.Unlock()
 
-	e := &engine{s: s, opts: opts, vault: vault}
+	e := &engine{s: s, opts: opts, vault: vault, auto: auto}
 	err = e.run(ctx)
 	s.syncDone(err)
 	return err
@@ -282,6 +297,10 @@ type engine struct {
 	clock   *crypto.Clock
 	seen    map[string]bool // items seen in a full resync
 	applied int64
+	// auto: a background run (open tabs upload at most every
+	// workspaceInterval); conflicts: conflict copies made in this run.
+	auto      bool
+	conflicts int
 }
 
 func (e *engine) kv() *localstore.DB { return e.opts.DB }
@@ -324,6 +343,9 @@ func (e *engine) run(ctx context.Context) error {
 		e.s.mu.Lock()
 		e.s.syncStatus.Changes += e.applied
 		e.s.mu.Unlock()
+	}
+	if e.conflicts > 0 {
+		_, _ = e.s.conflicts(ctx, e.opts)
 	}
 	return nil
 }
@@ -604,8 +626,12 @@ func (e *engine) conflictCopy(src Source, local *localstore.SyncRecord, p *paylo
 	if err != nil {
 		return err
 	}
-	_, _, err = src.SyncApply(localstore.SyncRecord{Kind: p.Kind, ID: id, Data: data}, 0, true)
-	return err
+	if _, _, err = src.SyncApply(localstore.SyncRecord{Kind: p.Kind, ID: id, Data: data}, 0, true); err != nil {
+		return err
+	}
+	e.conflicts++
+	name, _ := q["name"].(string)
+	return addConflict(context.Background(), e.kv(), Conflict{Kind: p.Kind, ID: id, OriginalID: local.ID, Name: name, At: e.s.now()})
 }
 
 func (e *engine) applyRemoteDelete(st *localstore.SyncItem, it protocol.Item) error {
@@ -655,12 +681,26 @@ func (e *engine) push(ctx context.Context) (int, error) {
 		return 0, ErrLocked
 	}
 	var todo []pending
+	pushedWorkspace := false
+	defer func() {
+		if pushedWorkspace {
+			e.s.mu.Lock()
+			e.s.workspacePushedAt = e.s.now()
+			e.s.mu.Unlock()
+		}
+	}()
 	for kind, src := range e.opts.Sources {
 		recs, err := src.SyncRecords(true)
 		if err != nil {
 			return 0, err
 		}
 		for _, rec := range recs {
+			if kind == localstore.KindWorkspace {
+				if e.skipWorkspace() {
+					continue
+				}
+				pushedWorkspace = true
+			}
 			itemID := itemIDFor(kind, rec.ID)
 			st, err := e.opts.State.Item(itemID)
 			if err != nil {
@@ -707,6 +747,17 @@ func (e *engine) push(ctx context.Context) (int, error) {
 		start = end
 	}
 	return conflicts, nil
+}
+
+// skipWorkspace: on the automatic schedule, open tabs upload at most every
+// workspaceInterval.
+func (e *engine) skipWorkspace() bool {
+	if !e.auto {
+		return false
+	}
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	return e.s.now().Sub(e.s.workspacePushedAt) < workspaceInterval
 }
 
 func (e *engine) pushBatch(ctx context.Context, batch []pending) (int, error) {

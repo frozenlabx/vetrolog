@@ -30,6 +30,50 @@ func (a *App) CloudSyncNow() (cloud.Status, error) {
 	return a.cloud.Status(), err
 }
 
+// CloudHistory lists the saved versions of a synced record, newest first.
+// kind: "connection", "saved_query" or "pref".
+func (a *App) CloudHistory(kind, id string) ([]cloud.HistoryEntry, error) {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	return a.cloud.History(ctx, kind, id)
+}
+
+// CloudRestoreVersion makes an earlier version of a record the current one.
+func (a *App) CloudRestoreVersion(kind, id string, rev int64) error {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	return a.cloud.RestoreVersion(ctx, kind, id, rev)
+}
+
+// CloudRestoreSnapshot restores everything as it was at an RFC 3339 time
+// and returns how many records changed.
+func (a *App) CloudRestoreSnapshot(at string) (int, error) {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	return a.cloud.RestoreSnapshot(ctx, t)
+}
+
+// CloudWorkspaces returns the open tabs of the user's other devices.
+func (a *App) CloudWorkspaces() ([]cloud.DeviceWorkspace, error) { return a.cloud.Workspaces() }
+
+// CloudConflicts lists conflict copies to review.
+func (a *App) CloudConflicts() ([]cloud.Conflict, error) {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	return a.cloud.Conflicts(ctx)
+}
+
+// CloudDismissConflict removes a conflict copy from the list (the copy stays).
+func (a *App) CloudDismissConflict(id string) error {
+	ctx, cancel := cloudCtx()
+	defer cancel()
+	return a.cloud.DismissConflict(ctx, id)
+}
+
 // CloudBeginSignIn returns the Google URL to open; poll CloudStatus.
 func (a *App) CloudBeginSignIn() (string, error) {
 	ctx, cancel := cloudCtx()

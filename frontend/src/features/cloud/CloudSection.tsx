@@ -5,6 +5,7 @@ import { useCloudStore } from '@/stores/useCloudStore';
 import { DevicesList, SecurityCode } from './DevicesList';
 import { ConfirmRecoveryForm, RecoverForm, RecoveryKeyPanel } from './RecoveryKeyPanel';
 import { SyncStatusCard } from './SyncStatusCard';
+import { ConflictsList, RestorePoint } from './SyncExtras';
 
 function Card({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'ok' | 'primary' }) {
   const cls =
@@ -321,7 +322,11 @@ export function CloudSection() {
           hold the keys. Local SQLite files, SSH key and certificate paths, and AI settings stay on each device.
         </Text>
         {status.recoveryConfirmed ? (
-          <SyncStatusCard />
+          <>
+            <SyncStatusCard />
+            <ConflictsList />
+            <RestorePoint />
+          </>
         ) : (
           <Text>Sync starts once you confirm your recovery key above.</Text>
         )}

@@ -24,6 +24,8 @@ export interface CloudSyncStatus {
   lastError?: string;
   /** Changes received from other devices; lists reload when it moves. */
   changes: number;
+  /** Conflict copies to review. */
+  conflicts: number;
 }
 
 export interface CloudStatus {
@@ -41,6 +43,40 @@ export interface CloudStatus {
   sync: CloudSyncStatus;
 }
 
+/** Kinds of synced records with history. */
+export type CloudRecordKind = 'connection' | 'saved_query' | 'pref';
+
+export interface CloudHistoryEntry {
+  rev: number;
+  at: string;
+  /** Name of the device that saved this version. */
+  device?: string;
+  deleted: boolean;
+  /** The record as saved (absent for deletions and unreadable versions). */
+  data?: Record<string, unknown>;
+  unreadable?: boolean;
+}
+
+export interface CloudConflict {
+  kind: CloudRecordKind;
+  /** The conflict copy. */
+  id: string;
+  originalId: string;
+  name: string;
+  at: string;
+}
+
+export interface CloudWorkspace {
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  surface: 'desktop' | 'web';
+  tabs: { title: string; query: string; databaseId?: string }[];
+  active: number;
+  omitted?: number;
+  savedAt: number;
+}
+
 export const emptyCloudStatus: CloudStatus = {
   available: false,
   signedIn: false,
@@ -50,7 +86,7 @@ export const emptyCloudStatus: CloudStatus = {
   unlocked: false,
   rotationPending: false,
   offline: false,
-  sync: { ready: false, syncing: false, changes: 0 },
+  sync: { ready: false, syncing: false, changes: 0, conflicts: 0 },
 };
 
 async function jsonOrThrow<T>(res: Response): Promise<T> {
@@ -91,6 +127,38 @@ export const cloudApi = {
   syncNow: async (): Promise<CloudStatus> => {
     if (isWailsApp()) return asStatus(await AppBindings.CloudSyncNow());
     return asStatus(await post('/api/cloud/sync'));
+  },
+
+  history: async (kind: CloudRecordKind, id: string): Promise<CloudHistoryEntry[]> => {
+    if (isWailsApp()) return ((await AppBindings.CloudHistory(kind, id)) ?? []) as unknown as CloudHistoryEntry[];
+    const q = new URLSearchParams({ kind, id });
+    return (await jsonOrThrow<CloudHistoryEntry[]>(await apiFetch(`/api/cloud/history?${q}`))) ?? [];
+  },
+
+  restoreVersion: async (kind: CloudRecordKind, id: string, rev: number): Promise<void> => {
+    if (isWailsApp()) return AppBindings.CloudRestoreVersion(kind, id, rev);
+    await post('/api/cloud/history/restore', { kind, id, rev });
+  },
+
+  /** Restores everything as it was at `at`; returns how many records changed. */
+  restoreSnapshot: async (at: Date): Promise<number> => {
+    if (isWailsApp()) return AppBindings.CloudRestoreSnapshot(at.toISOString());
+    return (await post<{ restored: number }>('/api/cloud/restore-snapshot', { at: at.toISOString() })).restored;
+  },
+
+  workspaces: async (): Promise<CloudWorkspace[]> => {
+    if (isWailsApp()) return ((await AppBindings.CloudWorkspaces()) ?? []) as unknown as CloudWorkspace[];
+    return (await jsonOrThrow<CloudWorkspace[]>(await apiFetch('/api/cloud/workspaces'))) ?? [];
+  },
+
+  conflicts: async (): Promise<CloudConflict[]> => {
+    if (isWailsApp()) return ((await AppBindings.CloudConflicts()) ?? []) as unknown as CloudConflict[];
+    return (await jsonOrThrow<CloudConflict[]>(await apiFetch('/api/cloud/conflicts'))) ?? [];
+  },
+
+  dismissConflict: async (id: string): Promise<void> => {
+    if (isWailsApp()) return AppBindings.CloudDismissConflict(id);
+    await post('/api/cloud/conflicts/dismiss', { id });
   },
 
   /** Returns the Google sign-in URL to open. */

@@ -12,6 +12,7 @@ import (
 	"vetrolog/cloud/cloudtest"
 	"vetrolog/internal/cloud"
 	"vetrolog/internal/core"
+	"vetrolog/internal/localstore"
 )
 
 func cloudHandler(t *testing.T, apiURL string) (http.Handler, *core.Services) {
@@ -91,10 +92,51 @@ func TestCloudRoutes(t *testing.T) {
 	if code := call(t, h, "GET", "/api/cloud/devices", "", &devs); code != 200 || len(devs) != 1 || !devs[0].Current {
 		t.Fatalf("devices %d %+v", code, devs)
 	}
+
+	// Sync, history and restore through the API.
+	q, err := svcs.SavedQueries.Save(localstore.SavedQuery{Name: "Q", Query: "SELECT 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := call(t, h, "POST", "/api/cloud/sync", "", &st); code != 200 || !st.Sync.Ready || st.Sync.LastSyncAt == nil {
+		t.Fatalf("sync %d %+v", code, st.Sync)
+	}
+	q.Query = "SELECT 2"
+	if _, err := svcs.SavedQueries.Save(q); err != nil {
+		t.Fatal(err)
+	}
+	call(t, h, "POST", "/api/cloud/sync", "", &st)
+	var hist []cloud.HistoryEntry
+	if code := call(t, h, "GET", "/api/cloud/history?kind=saved_query&id="+q.ID, "", &hist); code != 200 || len(hist) != 2 {
+		t.Fatalf("history %d %+v", code, hist)
+	}
+	body, _ = json.Marshal(map[string]any{"kind": "saved_query", "id": q.ID, "rev": hist[1].Rev})
+	if code := call(t, h, "POST", "/api/cloud/history/restore", string(body), nil); code != 200 {
+		t.Fatalf("restore %d", code)
+	}
+	if got, _ := svcs.SavedQueries.List(); got[0].Query != "SELECT 1" {
+		t.Fatalf("restored query: %+v", got)
+	}
+	var restored map[string]int
+	if code := call(t, h, "POST", "/api/cloud/restore-snapshot", `{"at":"2001-01-01T00:00:00Z"}`, &restored); code != 200 || restored["restored"] != 0 {
+		t.Fatalf("snapshot restore %d %v", code, restored)
+	}
+	var ws []cloud.DeviceWorkspace
+	if code := call(t, h, "GET", "/api/cloud/workspaces", "", &ws); code != 200 || ws == nil || len(ws) != 0 {
+		t.Fatalf("workspaces %d %+v", code, ws)
+	}
+	var conflicts []cloud.Conflict
+	if code := call(t, h, "GET", "/api/cloud/conflicts", "", &conflicts); code != 200 || conflicts == nil {
+		t.Fatalf("conflicts %d %+v", code, conflicts)
+	}
+
 	if code := call(t, h, "POST", "/api/cloud/sign-out", "", nil); code != 200 {
 		t.Fatalf("sign-out %d", code)
 	}
 	if code := call(t, h, "GET", "/api/cloud/devices", "", &e); code != http.StatusUnauthorized {
 		t.Fatalf("devices after sign-out %d", code)
+	}
+	if code := call(t, h, "GET", "/api/cloud/history?kind=saved_query&id="+q.ID, "", &e); code != http.StatusConflict {
+		t.Fatalf("history after sign-out %d %v", code, e)
 	}
 }

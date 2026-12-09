@@ -33,6 +33,12 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("VetroLog Cloud returned %d", e.Status)
 }
 
+// IsStatus reports whether err is an API error with HTTP status.
+func IsStatus(err error, status int) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == status
+}
+
 // IsCode reports whether err is an API error with code.
 func IsCode(err error, code string) bool {
 	var e *Error

@@ -22,6 +22,7 @@ const (
 	KindConnection = "connection"
 	KindSavedQuery = "saved_query"
 	KindPref       = "pref"
+	KindWorkspace  = "workspace"
 )
 
 // SyncedPrefs are the preferences that sync across devices. Open tabs are
@@ -608,6 +609,7 @@ func (s *SyncState) Reset() error {
 	defer tx.Rollback()
 	for _, q := range []string{
 		"DELETE FROM sync_items",
+		"DELETE FROM remote_workspaces",
 		"DELETE FROM kv WHERE key LIKE 'sync.seq.%'",
 		"UPDATE connections SET sync_dirty = 1",
 		"UPDATE saved_queries SET sync_dirty = 1",

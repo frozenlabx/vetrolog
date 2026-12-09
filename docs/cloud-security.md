@@ -37,7 +37,7 @@ device wrote each change, and key versions. Never plaintext item contents.
 | Key wrapping | HPKE (RFC 9180) base mode: KEM ML-KEM-768 + X25519 (hybrid, post-quantum), KDF HKDF-SHA256, AEAD ChaCha20-Poly1305 |
 | Signatures | Ed25519 |
 | Derivation | HKDF-SHA256 |
-| API access tokens | Ed25519 JWT, 10 minutes |
+| API access tokens | Ed25519 JWT, 1 hour |
 
 Go standard library (`crypto/hpke`, `crypto/ed25519`, `crypto/hkdf`) and
 `golang.org/x/crypto/chacha20poly1305`. No custom primitives.
@@ -138,12 +138,47 @@ timestamp inside its ciphertext. Devices refuse a "new" version older than
 one they already hold (rollback by the server), and refuse timestamps more
 than 24 hours in the future.
 
+## Sync
+
+**What syncs.** Saved connections (with their passwords and SSH
+passphrases), saved queries, the theme, and each device's open editor tabs
+("continue from another device"). **What stays on the device:** SQLite
+connections, file paths that only make sense on one machine (SQLite files,
+SSH key files, certificate files), and AI settings, which hold API keys.
+
+**How.** Each record is one item, sealed as above. Its plaintext carries the
+record kind, its local id and a clock timestamp; the item id is the local id
+(or derived from it), and a device refuses an item whose content names a
+different record. The server orders writes per vault with a gap-free
+sequence and rejects a write whose base revision is stale; the device then
+pulls, merges and retries. Writes are idempotent, so a retried batch is
+never applied twice.
+
+**Merging.** A three-way merge per field, against the last version both
+sides agreed on (kept locally, encrypted under the local data key). When
+both devices change the same field, the newer change wins, except a saved
+query's SQL: then both versions are kept and the user is told. A change made
+on the device while a sync is running is never overwritten: remote changes
+are applied with compare-and-set.
+
+**History.** The server keeps earlier versions of each item (the free
+instance: 10 versions or 14 days) and deleted items for 90 days. A device
+can restore one item's earlier version, or everything as it was at a moment;
+restoring writes new versions, so it can be undone the same way.
+
+**Quiet by design.** One process per computer syncs. Idle checks are
+answered from the server's memory, and open tabs upload at most every five
+minutes, so an idle account costs the server nothing.
+
 ## Sessions
 
 Sign-in uses Google OpenID Connect with PKCE and a server-issued, single-use
 nonce bound into the ID token. The server checks the audience against an
 allowlist, along with the issuer, expiry and `email_verified`. It then issues:
-- **Access tokens:** 10 minutes, Ed25519 JWT.
+- **Access tokens:** 1 hour, Ed25519 JWT. (Longer than usual so an idle
+  account doesn't wake the database; a revoked device is cut off within the
+  server's device-status cache, at most an hour, and loses the vault keys
+  immediately on rotation.)
 - **Refresh tokens:** 256-bit random, stored as HMAC-SHA256 under a server
   secret, and rotated on every use. Every refresh must be **signed by the
   device's Ed25519 key**, with a timestamp within 5 minutes. Presenting a spent
@@ -176,6 +211,11 @@ allowlist, along with the issuer, expiry and `email_verified`. It then issues:
 - On the server, tests against Postgres with a fake OpenID provider cover
   nonce replay, token audience and issuer, refresh signatures, token reuse,
   and the database role's privileges.
+- Sync is tested end to end with two and three devices, each with its own
+  local database, against the real API: merging, conflict copies, deletes,
+  device-local paths, no plaintext on the server, rollback and identity
+  refusal, key rotation after a revoke (a device added later reads old data
+  through the key chain), history, point-in-time restore, and open tabs.
 - The app's cloud client is tested end to end against the real API and
   Postgres: setup, approval with a wrong and a right code, recovery with a
   wrong and a right key, rotation, revocation, sign-out, and two processes

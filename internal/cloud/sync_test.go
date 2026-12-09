@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vetrolog/cloud/cloudtest"
 	"vetrolog/cloud/protocol"
@@ -22,6 +23,8 @@ type device struct {
 	conns   *localstore.ConnectionRepo
 	queries *localstore.SavedQueryRepo
 	prefs   *localstore.PrefsRepo
+
+	workspaces *localstore.WorkspaceRepo
 }
 
 func newDevice(t *testing.T, srv *cloudtest.Server) *device {
@@ -45,11 +48,15 @@ func newDevice(t *testing.T, srv *cloudtest.Server) *device {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.workspaces, err = localstore.NewWorkspaceRepo(db, key, d.prefs, c.svc.DeviceID); err != nil {
+		t.Fatal(err)
+	}
 	c.svc.opts.KV = db
 	c.svc.EnableSync(SyncOptions{DB: db, State: state, Sources: map[string]Source{
 		localstore.KindConnection: d.conns,
 		localstore.KindSavedQuery: d.queries,
 		localstore.KindPref:       d.prefs,
+		localstore.KindWorkspace:  d.workspaces,
 	}})
 	return d
 }
@@ -380,5 +387,200 @@ func TestNoSyncBeforeRecoveryConfirmed(t *testing.T) {
 	d.sync()
 	if st := d.svc.Status(); st.Sync.Ready || st.Sync.LastSyncAt != nil {
 		t.Fatalf("synced before the recovery key was confirmed: %+v", st.Sync)
+	}
+}
+
+// Each device publishes its open tabs; the others offer to continue from
+// them, and never replace their own tabs.
+func TestContinueFromAnotherDevice(t *testing.T) {
+	_, laptop, desktop := twoDevices(t)
+	ctx := context.Background()
+	huge := strings.Repeat("x", 20<<10)
+	tabs := `{"at":5,"value":{"tabs":[{"id":"a","title":"Orders","query":"SELECT 1","databaseId":"db1"},` +
+		`{"id":"b","title":"Huge","query":"` + huge + `"},{"id":"c","title":"Users","query":"SELECT 2"}],"activeTabId":"c"}}`
+	if err := laptop.prefs.Set(localstore.PrefWorkspaceDesktop, json.RawMessage(tabs)); err != nil {
+		t.Fatal(err)
+	}
+	mine := `{"at":1,"value":{"tabs":[{"id":"z","title":"Mine","query":"SELECT 9"}],"activeTabId":"z"}}`
+	if err := desktop.prefs.Set(localstore.PrefWorkspaceWeb, json.RawMessage(mine)); err != nil {
+		t.Fatal(err)
+	}
+	laptop.sync()
+	desktop.sync()
+	laptop.sync()
+
+	ws, err := desktop.svc.Workspaces()
+	if err != nil || len(ws) != 1 {
+		t.Fatalf("desktop sees %d workspaces: %v", len(ws), err)
+	}
+	w := ws[0]
+	if w.DeviceName != laptop.svc.Status().Device.Name || w.Surface != "desktop" || len(w.Tabs) != 2 || w.Omitted != 1 ||
+		w.Tabs[0].Query != "SELECT 1" || w.Tabs[0].DatabaseID != "db1" || w.Tabs[w.Active].Title != "Users" {
+		t.Fatalf("laptop's workspace on the desktop: %+v", w)
+	}
+	if v, _ := desktop.prefs.Get(localstore.PrefWorkspaceWeb); string(v) != mine {
+		t.Fatalf("desktop's own tabs changed: %s", v)
+	}
+	if ws, _ := laptop.svc.Workspaces(); len(ws) != 1 || ws[0].Tabs[0].Title != "Mine" {
+		t.Fatalf("laptop sees: %+v", ws)
+	}
+
+	// The background schedule uploads tabs at most every few minutes:
+	// they change with every keystroke.
+	next := `{"at":6,"value":{"tabs":[{"id":"a","title":"Orders","query":"SELECT 3"}],"activeTabId":"a"}}`
+	if err := laptop.prefs.Set(localstore.PrefWorkspaceDesktop, json.RawMessage(next)); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.svc.syncOnce(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	desktop.sync()
+	if ws, _ := desktop.svc.Workspaces(); ws[0].Tabs[0].Query != "SELECT 1" {
+		t.Fatal("tabs uploaded again within the interval")
+	}
+	later := time.Now().Add(workspaceInterval + time.Minute)
+	laptop.svc.now = func() time.Time { return later }
+	if err := laptop.svc.syncOnce(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	desktop.sync()
+	if ws, _ := desktop.svc.Workspaces(); ws[0].Tabs[0].Query != "SELECT 3" {
+		t.Fatalf("tabs not uploaded after the interval: %+v", ws)
+	}
+}
+
+func TestHistoryAndRestore(t *testing.T) {
+	_, laptop, desktop := twoDevices(t)
+	ctx := context.Background()
+	sum, _ := laptop.conns.Save(pgConn("crm"))
+	laptop.sync()
+	c := laptop.conn(sum.ID)
+	c.Host, c.Password = "broken.internal", "wrong"
+	if _, err := laptop.conns.Save(c); err != nil {
+		t.Fatal(err)
+	}
+	laptop.sync()
+	desktop.sync()
+
+	// The desktop uses its own key file path.
+	c = desktop.conn(sum.ID)
+	c.SSH.PrivateKey = "/home/dev/.ssh/id"
+	if _, err := desktop.conns.Save(c); err != nil {
+		t.Fatal(err)
+	}
+	desktop.sync()
+
+	h, err := desktop.svc.History(ctx, localstore.KindConnection, sum.ID)
+	if err != nil || len(h) != 3 {
+		t.Fatalf("history: %d %v", len(h), err)
+	}
+	first := h[len(h)-1]
+	if first.Device != laptop.svc.Status().Device.Name || !strings.Contains(string(first.Data), "db.internal") || h[0].Rev <= first.Rev {
+		t.Fatalf("history entries: %+v", h)
+	}
+	if err := desktop.svc.RestoreVersion(ctx, localstore.KindConnection, sum.ID, first.Rev); err != nil {
+		t.Fatal(err)
+	}
+	if c := desktop.conn(sum.ID); c.Host != "db.internal" || c.Password != "s3cret-crm" || c.SSH.PrivateKey != "/home/dev/.ssh/id" {
+		t.Fatalf("restored on desktop: %+v", c)
+	}
+	desktop.sync()
+	laptop.sync()
+	if c := laptop.conn(sum.ID); c.Host != "db.internal" || c.Password != "s3cret-crm" || c.SSH.PrivateKey != "/Users/ann/.ssh/id_ed25519" {
+		t.Fatalf("restore did not reach the laptop: %+v", c)
+	}
+	if h2, _ := laptop.svc.History(ctx, localstore.KindConnection, sum.ID); len(h2) != 4 {
+		t.Fatalf("restoring did not add a version: %d", len(h2))
+	}
+
+	// Point in time: undo a delete and an edit; keep what was created since.
+	q, _ := laptop.queries.Save(localstore.SavedQuery{Name: "Revenue", Query: "SELECT sum(total) FROM orders"})
+	laptop.sync()
+	time.Sleep(1100 * time.Millisecond) // the server's clock moves past the writes
+	at := time.Now()
+	time.Sleep(1100 * time.Millisecond)
+	if err := laptop.conns.Delete(sum.ID); err != nil {
+		t.Fatal(err)
+	}
+	q.Query = "DROP TABLE orders"
+	if _, err := laptop.queries.Save(q); err != nil {
+		t.Fatal(err)
+	}
+	newer, _ := laptop.queries.Save(localstore.SavedQuery{Name: "New", Query: "SELECT 1"})
+	laptop.sync()
+	n, err := laptop.svc.RestoreSnapshot(ctx, at)
+	if err != nil || n != 2 {
+		t.Fatalf("restored %d: %v", n, err)
+	}
+	if c := laptop.conn(sum.ID); c == nil || c.Password != "s3cret-crm" {
+		t.Fatalf("deleted connection not restored: %+v", c)
+	}
+	qs, _ := laptop.queries.List()
+	texts := map[string]string{}
+	for _, q := range qs {
+		texts[q.ID] = q.Query
+	}
+	if texts[q.ID] != "SELECT sum(total) FROM orders" || texts[newer.ID] != "SELECT 1" {
+		t.Fatalf("queries after restore: %v", texts)
+	}
+	laptop.sync()
+	desktop.sync()
+	if desktop.conn(sum.ID) == nil {
+		t.Fatal("restored connection did not sync")
+	}
+	if _, err := laptop.svc.RestoreSnapshot(ctx, time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("restore from the future accepted")
+	}
+}
+
+func TestConflictsList(t *testing.T) {
+	_, laptop, desktop := twoDevices(t)
+	ctx := context.Background()
+	q, _ := laptop.queries.Save(localstore.SavedQuery{Name: "Churn", Query: "SELECT 1"})
+	laptop.sync()
+	desktop.sync()
+	q.Query = "SELECT 2"
+	_, _ = laptop.queries.Save(q)
+	q.Query = "SELECT 3"
+	_, _ = desktop.queries.Save(q)
+	laptop.sync()
+	desktop.sync()
+
+	list, err := desktop.svc.Conflicts(ctx)
+	if err != nil || len(list) != 1 || list[0].OriginalID != q.ID || !strings.HasSuffix(list[0].Name, "(conflict copy)") {
+		t.Fatalf("conflicts: %+v %v", list, err)
+	}
+	if desktop.svc.Status().Sync.Conflicts != 1 {
+		t.Fatal("status doesn't count the conflict")
+	}
+	if l, _ := laptop.svc.Conflicts(ctx); len(l) != 0 {
+		t.Fatal("conflict listed on the device that didn't make the copy")
+	}
+	if err := desktop.svc.DismissConflict(ctx, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := desktop.svc.Conflicts(ctx); len(l) != 0 || desktop.svc.Status().Sync.Conflicts != 0 {
+		t.Fatal("dismissed conflict still listed")
+	}
+	if qs, _ := desktop.queries.List(); len(qs) != 2 {
+		t.Fatal("dismissing deleted the copy")
+	}
+
+	// A copy the user deleted drops off the list.
+	q.Query = "SELECT 4"
+	_, _ = laptop.queries.Save(q)
+	q.Query = "SELECT 5"
+	_, _ = desktop.queries.Save(q)
+	laptop.sync()
+	desktop.sync()
+	list, _ = desktop.svc.Conflicts(ctx)
+	if len(list) != 1 {
+		t.Fatalf("second conflict: %+v", list)
+	}
+	if err := desktop.queries.Delete(list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := desktop.svc.Conflicts(ctx); len(l) != 0 {
+		t.Fatal("deleted conflict copy still listed")
 	}
 }

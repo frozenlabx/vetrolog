@@ -48,7 +48,13 @@ export function CloudCancelSignIn():Promise<void>;
 
 export function CloudConfirmRecoveryKey(arg1:string):Promise<void>;
 
+export function CloudConflicts():Promise<Array<cloud.Conflict>>;
+
 export function CloudDenyDevice(arg1:string):Promise<void>;
+
+export function CloudDismissConflict(arg1:string):Promise<void>;
+
+export function CloudHistory(arg1:string,arg2:string):Promise<Array<cloud.HistoryEntry>>;
 
 export function CloudListDevices():Promise<Array<cloud.DeviceInfo>>;
 
@@ -57,6 +63,10 @@ export function CloudRecoverWithKey(arg1:string):Promise<void>;
 export function CloudRefresh():Promise<cloud.Status>;
 
 export function CloudRenameDevice(arg1:string,arg2:string):Promise<void>;
+
+export function CloudRestoreSnapshot(arg1:string):Promise<number>;
+
+export function CloudRestoreVersion(arg1:string,arg2:string,arg3:number):Promise<void>;
 
 export function CloudRevokeDevice(arg1:string):Promise<boolean>;
 
@@ -69,6 +79,8 @@ export function CloudSignOut():Promise<void>;
 export function CloudStatus():Promise<cloud.Status>;
 
 export function CloudSyncNow():Promise<cloud.Status>;
+
+export function CloudWorkspaces():Promise<Array<cloud.DeviceWorkspace>>;
 
 export function DeleteConnection(arg1:string):Promise<void>;
 

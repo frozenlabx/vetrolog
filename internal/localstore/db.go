@@ -95,6 +95,13 @@ var migrations = []string{
 		base     BLOB
 	);
 	CREATE UNIQUE INDEX sync_items_by_local ON sync_items(vault_id, kind, local_id);`,
+	// v5: the open tabs of the user's other devices ("continue from
+	// another device"); data is encrypted under the local data key.
+	`CREATE TABLE remote_workspaces (
+		id         TEXT PRIMARY KEY,
+		data       BLOB NOT NULL,
+		updated_at INTEGER NOT NULL
+	);`,
 }
 
 // Open opens (creating if needed) the database at path and brings its schema

@@ -150,6 +150,9 @@ type Service struct {
 	nudgeCh    chan struct{}
 	leaseOwner string
 	syncStatus SyncStatus
+	// workspacePushedAt: open tabs upload at most every workspaceInterval
+	// on the automatic schedule (they change with every keystroke).
+	workspacePushedAt time.Time
 }
 
 type pendingSignIn struct {

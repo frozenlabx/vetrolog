@@ -112,11 +112,17 @@ func enableSync(svcs *Services, store db.ConnectionStore, dataKey []byte) {
 		log.Printf("[Core] cloud sync unavailable: %v", err)
 		return
 	}
-	svcs.Cloud.EnableSync(cloud.SyncOptions{DB: svcs.Local, State: state, Sources: map[string]cloud.Source{
+	sources := map[string]cloud.Source{
 		localstore.KindConnection: conns,
 		localstore.KindSavedQuery: svcs.SavedQueries,
 		localstore.KindPref:       svcs.Prefs,
-	}})
+	}
+	if ws, err := localstore.NewWorkspaceRepo(svcs.Local, dataKey, svcs.Prefs, svcs.Cloud.DeviceID); err != nil {
+		log.Printf("[Core] workspace sync unavailable: %v", err)
+	} else {
+		sources[localstore.KindWorkspace] = ws
+	}
+	svcs.Cloud.EnableSync(cloud.SyncOptions{DB: svcs.Local, State: state, Sources: sources})
 }
 
 // newCloud builds the VetroLog Cloud service. Google sign-ins it starts hand

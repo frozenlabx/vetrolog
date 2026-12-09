@@ -82,8 +82,20 @@ export function CloudConfirmRecoveryKey(arg1) {
   return window['go']['app']['App']['CloudConfirmRecoveryKey'](arg1);
 }
 
+export function CloudConflicts() {
+  return window['go']['app']['App']['CloudConflicts']();
+}
+
 export function CloudDenyDevice(arg1) {
   return window['go']['app']['App']['CloudDenyDevice'](arg1);
+}
+
+export function CloudDismissConflict(arg1) {
+  return window['go']['app']['App']['CloudDismissConflict'](arg1);
+}
+
+export function CloudHistory(arg1, arg2) {
+  return window['go']['app']['App']['CloudHistory'](arg1, arg2);
 }
 
 export function CloudListDevices() {
@@ -100,6 +112,14 @@ export function CloudRefresh() {
 
 export function CloudRenameDevice(arg1, arg2) {
   return window['go']['app']['App']['CloudRenameDevice'](arg1, arg2);
+}
+
+export function CloudRestoreSnapshot(arg1) {
+  return window['go']['app']['App']['CloudRestoreSnapshot'](arg1);
+}
+
+export function CloudRestoreVersion(arg1, arg2, arg3) {
+  return window['go']['app']['App']['CloudRestoreVersion'](arg1, arg2, arg3);
 }
 
 export function CloudRevokeDevice(arg1) {
@@ -124,6 +144,10 @@ export function CloudStatus() {
 
 export function CloudSyncNow() {
   return window['go']['app']['App']['CloudSyncNow']();
+}
+
+export function CloudWorkspaces() {
+  return window['go']['app']['App']['CloudWorkspaces']();
 }
 
 export function DeleteConnection(arg1) {

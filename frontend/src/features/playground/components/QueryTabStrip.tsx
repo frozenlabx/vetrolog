@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { usePlaygroundStore, QueryTab } from '@/stores/usePlaygroundStore';
 import { useDatabaseStore } from '@/stores/useDatabaseStore';
+import { ContinueFromDevice } from '@/features/cloud/ContinueFromDevice';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/.test(navigator.userAgent);
 
@@ -273,6 +274,7 @@ export function QueryTabStrip() {
       >
         <Plus className="size-3.5" />
       </button>
+      <ContinueFromDevice />
 
       {/* Right-Side Meta / Shortcut info */}
       <div className="ml-auto flex items-center gap-2 text-[10px] text-muted-foreground/50 font-mono hidden sm:flex pl-2 pr-1 shrink-0">

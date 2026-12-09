@@ -111,7 +111,7 @@ func TestSchemaUpgradesFromV1(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Pretend this database was created by the previous version.
-	if _, err := d.sql.Exec("DROP TABLE saved_queries; DROP TABLE prefs; DROP TABLE sync_items; PRAGMA user_version = 1"); err != nil {
+	if _, err := d.sql.Exec("DROP TABLE saved_queries; DROP TABLE prefs; DROP TABLE sync_items; DROP TABLE remote_workspaces; PRAGMA user_version = 1"); err != nil {
 		t.Fatal(err)
 	}
 	r, _ := NewConnectionRepo(d, testKey)

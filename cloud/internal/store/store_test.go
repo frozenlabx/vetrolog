@@ -64,9 +64,7 @@ func neonLikeDatabase(t *testing.T) (migratorURL, appURL string) {
 		}
 		defer c.Close(ctx)
 		_, _ = c.Exec(ctx, "DROP DATABASE IF EXISTS "+db+" WITH (FORCE)")
-		for _, r := range []string{"vetrolog_app", "vetrolog_migrator", "vl_test_owner"} {
-			_, _ = c.Exec(ctx, "DROP ROLE IF EXISTS "+r)
-		}
+		dropTestRoles(ctx, c, admin)
 	}
 	cleanup()
 	t.Cleanup(cleanup)
@@ -143,6 +141,44 @@ func TestLoadMigrationsRejectsBadNames(t *testing.T) {
 	for i, m := range ms {
 		if m.Version != i+1 {
 			t.Fatalf("migration %s: numbers must be 1, 2, 3… without gaps", m.Name)
+		}
+	}
+}
+
+// dropTestRoles drops the roles neonLikeDatabase makes. Test packages run in
+// parallel, and the migrations grant to vetrolog_app whenever it exists, so
+// it may hold privileges in other tests' databases: clear those first.
+func dropTestRoles(ctx context.Context, c *pgx.Conn, admin string) {
+	roles := []string{"vetrolog_app", "vetrolog_migrator", "vl_test_owner"}
+	for attempt := 0; attempt < 5; attempt++ {
+		rows, err := c.Query(ctx, "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
+		if err != nil {
+			return
+		}
+		dbs, _ := pgx.CollectRows(rows, pgx.RowTo[string])
+		for _, name := range dbs {
+			u, err := url.Parse(admin)
+			if err != nil {
+				return
+			}
+			u.Path = "/" + name
+			dc, err := pgx.Connect(ctx, u.String())
+			if err != nil {
+				continue
+			}
+			for _, r := range roles {
+				_, _ = dc.Exec(ctx, "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '"+r+"') THEN EXECUTE 'DROP OWNED BY "+r+"'; END IF; END $$")
+			}
+			dc.Close(ctx)
+		}
+		ok := true
+		for _, r := range roles {
+			if _, err := c.Exec(ctx, "DROP ROLE IF EXISTS "+r); err != nil {
+				ok = false
+			}
+		}
+		if ok {
+			return
 		}
 	}
 }
