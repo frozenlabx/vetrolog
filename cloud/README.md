@@ -9,8 +9,27 @@ before upload; the server stores ciphertext plus the minimum needed to route it
 (ids, sizes, timestamps). Keys exist only on your devices and, wrapped, under
 your recovery key. VetroLog works fully without the cloud; sync is opt-in.
 
-Status: skeleton (health, metadata, database schema). Sign-in, devices and
-sync land in follow-up changes.
+Status: sign-in and sessions work (Google → API tokens, devices). Keys,
+device approval and sync land in follow-up changes.
+
+## Sign-in
+
+1. `POST /v1/auth/nonce` → a one-time nonce.
+2. The app signs in with Google (PKCE) passing that nonce, and gets an ID
+   token.
+3. `POST /v1/auth/google` with the ID token, the nonce id and the device's
+   public keys → a session: a 10-minute access token (Ed25519 JWT) and a
+   refresh token. The first device of an account is trusted; later ones
+   wait for approval from an existing device.
+4. `POST /v1/auth/refresh` spends the refresh token for a new pair. The
+   request must be signed with the device's key (`X-Device-Signature`), so
+   a stolen refresh token is useless elsewhere. Reusing a spent token signs
+   that session out everywhere, except within 30 s (the app's other window
+   racing), which returns `409 refresh_in_progress`.
+5. `POST /v1/auth/logout`, `GET /v1/me`.
+
+Refresh tokens are stored only as HMACs under `REFRESH_TOKEN_PEPPER`.
+Sign-ins, sign-outs and token theft are recorded in a hash-chained audit log.
 
 ## Layout
 
@@ -51,7 +70,14 @@ VETROLOG_TEST_DATABASE_URL=$DATABASE_URL go test -race ./...
 | `MIN_CLIENT_VERSION` | `1.6.0` | Older apps get 426 and are asked to update |
 | `SIGNUPS_OPEN` | `true` | `false`: existing users only |
 | `CLIENT_IP_HEADER` | — | Trusted proxy header with the client IP (`Fly-Client-IP` on Fly) |
-| `RATE_LIMIT_PER_MINUTE` | `120` | Per client IP |
+| `RATE_LIMIT_PER_MINUTE` | `120` | Per client IP (sign-in endpoints: 20) |
+| `GOOGLE_CLIENT_IDS` | — | Comma-separated OAuth client ids whose ID tokens are accepted (the app's Desktop and Web clients) |
+| `TOKEN_SIGNING_KEY` | — | Ed25519 seed, base64. **Secret.** From `vetrolog-api keygen` |
+| `TOKEN_SIGNING_KEY_PREV` | — | The previous key while rotating (tokens it signed stay valid) |
+| `REFRESH_TOKEN_PEPPER` | — | ≥ 32 bytes, base64. **Secret.** From `vetrolog-api keygen` |
+
+Without the sign-in settings the server still runs; sign-in endpoints answer
+503.
 
 Secrets live only in the environment (Fly secrets). Never put them in the
 repository, the app, or logs.
@@ -66,7 +92,9 @@ repository, the app, or logs.
    ```sh
    fly apps create vetrolog-api
    fly secrets set DATABASE_URL='postgres://vetrolog_app:…@…-pooler…/neondb?sslmode=require' \
-                   MIGRATE_DATABASE_URL='postgres://vetrolog_migrator:…@…/neondb?sslmode=require'
+                   MIGRATE_DATABASE_URL='postgres://vetrolog_migrator:…@…/neondb?sslmode=require' \
+                   GOOGLE_CLIENT_IDS='<desktop client id>,<web client id>'
+   go run ./cmd/vetrolog-api keygen | fly secrets import   # signing key + pepper
    fly deploy
    ```
 3. **GitHub**: add the `FLY_API_TOKEN` secret (`fly tokens create deploy`)
