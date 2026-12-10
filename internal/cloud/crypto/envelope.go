@@ -52,6 +52,10 @@ func VaultKeyFromBytes(version uint32, b []byte) (VaultKey, error) {
 	return vk, nil
 }
 
+// Bytes returns the raw key, for sealing it into the key chain when the
+// vault key rotates. Handle with care.
+func (vk VaultKey) Bytes() []byte { return append([]byte(nil), vk.key[:]...) }
+
 // ItemRef is where an item lives; it is bound into its envelope.
 type ItemRef struct {
 	VaultID  string

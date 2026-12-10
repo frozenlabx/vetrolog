@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,10 +86,24 @@ func Config(t *testing.T, clientID string) config.Config {
 }
 
 // FakeGoogle is an OpenID provider that signs ID tokens like Google does.
+// It also runs Google's device flow (sign-in with a code).
 type FakeGoogle struct {
-	Issuer  string
-	JWKSURL string
-	signer  jose.Signer
+	Issuer        string
+	JWKSURL       string
+	DeviceCodeURL string
+	TokenURL      string
+	signer        jose.Signer
+
+	mu     sync.Mutex
+	codes  map[string]*fakeDeviceCode // by device_code
+	nextID int
+	Secret string // the device client's secret the token endpoint wants
+	Polls  int    // token endpoint calls
+}
+
+type fakeDeviceCode struct {
+	userCode, clientID, sub string
+	denied                  bool
 }
 
 // NewFakeGoogle starts the fake provider (its JWKS endpoint).
@@ -99,8 +114,16 @@ func NewFakeGoogle(t *testing.T) *FakeGoogle {
 		t.Fatal(err)
 	}
 	jwk := jose.JSONWebKey{Key: &key.PublicKey, KeyID: "test-key", Algorithm: "RS256", Use: "sig"}
+	f := &FakeGoogle{codes: map[string]*fakeDeviceCode{}, Secret: "device-secret"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk}})
+		switch r.URL.Path {
+		case "/device/code":
+			f.deviceCode(w, r)
+		case "/token":
+			f.token(w, r)
+		default:
+			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk}})
+		}
 	}))
 	t.Cleanup(srv.Close)
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key},
@@ -108,14 +131,70 @@ func NewFakeGoogle(t *testing.T) *FakeGoogle {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &FakeGoogle{Issuer: srv.URL, JWKSURL: srv.URL + "/certs", signer: signer}
+	f.Issuer, f.JWKSURL, f.signer = srv.URL, srv.URL+"/certs", signer
+	f.DeviceCodeURL, f.TokenURL = srv.URL+"/device/code", srv.URL+"/token"
+	return f
 }
 
-// IDToken is a Google-style ID token. Override claims via extra.
-func (f *FakeGoogle) IDToken(t *testing.T, sub, audience, nonce string, extra map[string]any) string {
-	t.Helper()
+func (f *FakeGoogle) deviceCode(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	dc := fmt.Sprintf("dc-%d", f.nextID)
+	uc := fmt.Sprintf("ABCD-%04d", f.nextID)
+	f.codes[dc] = &fakeDeviceCode{userCode: uc, clientID: r.PostForm.Get("client_id")}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"device_code": dc, "user_code": uc, "verification_url": "https://www.google.com/device",
+		"expires_in": 1800, "interval": 0,
+	})
+}
+
+func (f *FakeGoogle) token(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Polls++
+	oauthErr := func(code string) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	}
+	c := f.codes[r.PostForm.Get("device_code")]
+	switch {
+	case r.PostForm.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" || r.PostForm.Get("client_secret") != f.Secret || c == nil:
+		oauthErr("invalid_client")
+	case c.denied:
+		oauthErr("access_denied")
+	case c.sub == "":
+		oauthErr("authorization_pending")
+	default:
+		raw, err := f.sign(f.claims(c.sub, c.clientID, ""))
+		if err != nil {
+			oauthErr("server_error")
+			return
+		}
+		delete(f.codes, r.PostForm.Get("device_code"))
+		_ = json.NewEncoder(w).Encode(map[string]string{"id_token": raw, "access_token": "at", "token_type": "Bearer"})
+	}
+}
+
+// EnterCode is the user typing userCode at google.com/device and signing in
+// as sub (or saying no).
+func (f *FakeGoogle) EnterCode(userCode, sub string, allow bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.codes {
+		if c.userCode == userCode {
+			c.sub, c.denied = sub, !allow
+			return true
+		}
+	}
+	return false
+}
+
+func (f *FakeGoogle) claims(sub, audience, nonce string) map[string]any {
 	now := time.Now()
-	claims := map[string]any{
+	return map[string]any{
 		"iss":            f.Issuer,
 		"aud":            audience,
 		"sub":            sub,
@@ -127,10 +206,20 @@ func (f *FakeGoogle) IDToken(t *testing.T, sub, audience, nonce string, extra ma
 		"iat":            now.Unix(),
 		"exp":            now.Add(time.Hour).Unix(),
 	}
+}
+
+func (f *FakeGoogle) sign(claims map[string]any) (string, error) {
+	return jwt.Signed(f.signer).Claims(claims).Serialize()
+}
+
+// IDToken is a Google-style ID token. Override claims via extra.
+func (f *FakeGoogle) IDToken(t *testing.T, sub, audience, nonce string, extra map[string]any) string {
+	t.Helper()
+	claims := f.claims(sub, audience, nonce)
 	for k, v := range extra {
 		claims[k] = v
 	}
-	raw, err := jwt.Signed(f.signer).Claims(claims).Serialize()
+	raw, err := f.sign(claims)
 	if err != nil {
 		t.Fatal(err)
 	}

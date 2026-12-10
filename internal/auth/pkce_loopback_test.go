@@ -204,3 +204,53 @@ func TestStrayRequestDoesNotStopSignInListener(t *testing.T) {
 		t.Fatal("real sign-in did not complete")
 	}
 }
+
+// A sign-in started for VetroLog Cloud carries the nonce to Google and hands
+// the ID token to the hook; an ordinary sign-in has no nonce and no hook call.
+func TestCloudSignInHandsOverIDToken(t *testing.T) {
+	fakeGoogleRecording(t)
+	s := newDesktopClientService(t)
+	got := make(chan [2]string, 2)
+	s.SetOnIDToken(func(idToken, nonce string) { got <- [2]string{idToken, nonce} })
+
+	signIn := func(authURL string) {
+		t.Helper()
+		u, _ := url.Parse(authURL)
+		q := u.Query()
+		resp, err := http.Get(q.Get("redirect_uri") + "?code=c&state=" + url.QueryEscape(q.Get("state")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+
+	if q := authParams(t, s); q.Has("nonce") {
+		t.Fatal("ordinary sign-in sent a nonce")
+	}
+	plain, _, _ := s.GenerateAuthURL()
+	signIn(plain)
+	if _, _, err := s.GenerateCloudAuthURL(""); err == nil {
+		t.Fatal("cloud sign-in without a nonce accepted")
+	}
+	cloudURL, _, err := s.GenerateCloudAuthURL("n-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := url.Parse(cloudURL); u.Query().Get("nonce") != "n-123" {
+		t.Fatalf("nonce missing from %s", cloudURL)
+	}
+	signIn(cloudURL)
+	select {
+	case v := <-got:
+		if v != [2]string{"it", "n-123"} {
+			t.Fatalf("hook got %v", v)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("hook not called")
+	}
+	select {
+	case v := <-got:
+		t.Fatalf("hook called for the ordinary sign-in too: %v", v)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

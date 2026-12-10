@@ -86,3 +86,65 @@ func TestGetOrCreateRejectsBadInput(t *testing.T) {
 		t.Error("truncated key file accepted")
 	}
 }
+
+func TestPutGetDelete(t *testing.T) {
+	s, err := NewFileStore(filepath.Join(t.TempDir(), "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Get("cloud-session"); err != nil || v != nil {
+		t.Fatalf("empty Get = %q, %v", v, err)
+	}
+	if err := s.Put("cloud-session", []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("cloud-session", []byte("two")); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.Get("cloud-session"); string(v) != "two" {
+		t.Fatalf("Get = %q", v)
+	}
+	info, err := os.Stat(filepath.Join(s.dir, "cloud-session.secret"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("secret file mode: %v %v", info.Mode(), err)
+	}
+	if err := s.Delete("cloud-session"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("cloud-session"); err != nil {
+		t.Fatal("second delete:", err)
+	}
+	if v, _ := s.Get("cloud-session"); v != nil {
+		t.Fatal("still there after delete")
+	}
+	if err := s.Put("../escape", nil); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestDeleteKey(t *testing.T) {
+	s, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.GetOrCreate("cloud-device", 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteKey("cloud-device"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteKey("cloud-device"); err != nil {
+		t.Fatal("second delete:", err)
+	}
+	b, err := s.GetOrCreate("cloud-device", 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(a) == string(b) {
+		t.Fatal("key not replaced after DeleteKey")
+	}
+	if err := s.DeleteKey("../local-data"); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+}

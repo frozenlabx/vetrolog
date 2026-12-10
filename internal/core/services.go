@@ -7,17 +7,22 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
+	"vetrolog/cloud/protocol"
 	"vetrolog/internal/auth"
+	"vetrolog/internal/cloud"
 	"vetrolog/internal/db"
 	"vetrolog/internal/localstore"
 	"vetrolog/internal/secretstore"
 	"vetrolog/internal/telemetry"
+	"vetrolog/internal/version"
 )
 
 // Services are shared by every part of one VetroLog process.
@@ -31,6 +36,31 @@ type Services struct {
 	// SavedQueries and Prefs are nil when Local is.
 	SavedQueries *localstore.SavedQueryRepo
 	Prefs        *localstore.PrefsRepo
+	// Cloud is VetroLog Cloud (never nil; Available() is false when this
+	// build has no cloud API configured).
+	Cloud *cloud.Service
+
+	stopSync context.CancelFunc
+}
+
+// StartSync runs cloud sync in the background until Close. It does nothing
+// when this build has no cloud, or the local database is unavailable; until
+// the user signs in and sets up encryption it only waits.
+func (s *Services) StartSync() {
+	if s == nil || s.Cloud == nil || s.stopSync != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopSync = cancel
+	go s.Cloud.RunSync(ctx)
+}
+
+// Close stops background work started by StartSync.
+func (s *Services) Close() {
+	if s != nil && s.stopSync != nil {
+		s.stopSync()
+		s.stopSync = nil
+	}
 }
 
 // New builds the services for one process. surface names it for analytics
@@ -62,7 +92,83 @@ func New(surface string, authPort int) *Services {
 			svcs.Prefs = prefs
 		}
 	}
+	svcs.Cloud = newCloud(surface, authSvc, local)
+	enableSync(svcs, store, dataKey)
 	return svcs
+}
+
+// enableSync connects cloud sync to the local database: saved connections,
+// saved queries and the preferences that follow the user (appearance).
+func enableSync(svcs *Services, store db.ConnectionStore, dataKey []byte) {
+	if svcs.Local == nil || !svcs.Cloud.Available() || svcs.Prefs == nil {
+		return
+	}
+	conns, ok := store.(*localstore.ConnectionRepo)
+	if !ok {
+		return
+	}
+	state, err := localstore.NewSyncState(svcs.Local, dataKey)
+	if err != nil {
+		log.Printf("[Core] cloud sync unavailable: %v", err)
+		return
+	}
+	sources := map[string]cloud.Source{
+		localstore.KindConnection: conns,
+		localstore.KindSavedQuery: svcs.SavedQueries,
+		localstore.KindPref:       svcs.Prefs,
+	}
+	if ws, err := localstore.NewWorkspaceRepo(svcs.Local, dataKey, svcs.Prefs, svcs.Cloud.DeviceID); err != nil {
+		log.Printf("[Core] workspace sync unavailable: %v", err)
+	} else {
+		sources[localstore.KindWorkspace] = ws
+	}
+	svcs.Cloud.EnableSync(cloud.SyncOptions{DB: svcs.Local, State: state, Sources: sources})
+}
+
+// newCloud builds the VetroLog Cloud service. Google sign-ins it starts hand
+// their ID token back to it.
+func newCloud(surface string, authSvc *auth.Service, local *localstore.DB) *cloud.Service {
+	off, _ := cloud.New(cloud.Options{})
+	url := cloud.APIURL()
+	if url == "" {
+		return off
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("[Core] cloud disabled: %v", err)
+		return off
+	}
+	secrets, err := secretstore.NewFileStore(filepath.Join(home, ".vetrolog", "keys"))
+	if err != nil {
+		log.Printf("[Core] cloud disabled: %v", err)
+		return off
+	}
+	opts := cloud.Options{
+		APIURL: url, AppVersion: version.CurrentVersion, Surface: protocol.SurfaceDesktop, Secrets: secrets,
+		SignInURL: func(nonce string) (string, error) {
+			u, _, err := authSvc.GenerateCloudAuthURL(nonce)
+			return u, err
+		},
+	}
+	if surface == "web" {
+		opts.Surface = protocol.SurfaceVSCode
+	}
+	if local != nil {
+		opts.KV = local
+	}
+	svc, err := cloud.New(opts)
+	if err != nil {
+		log.Printf("[Core] cloud disabled: %v", err)
+		return off
+	}
+	authSvc.SetOnIDToken(func(idToken, nonce string) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := svc.CompleteSignIn(ctx, idToken, nonce); err != nil {
+			log.Printf("[Core] cloud sign-in failed: %v", err)
+		}
+	})
+	return svc
 }
 
 // openConnectionStore opens the local database and moves saved connections

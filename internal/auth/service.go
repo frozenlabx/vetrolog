@@ -36,6 +36,7 @@ type pendingLogin struct {
 	verifier    string // PKCE code_verifier
 	redirectURI string
 	listener    *http.Server // loopback mode: this sign-in's own callback listener
+	nonce       string       // set when the sign-in is for VetroLog Cloud
 }
 
 // Service coordinates Google OAuth 2.0 flow and local user session persistence.
@@ -60,6 +61,7 @@ type Service struct {
 	httpClient        *http.Client
 	callbackServer    *http.Server
 	onLoginSuccess    func(profile *UserProfile)
+	onIDToken         func(idToken, nonce string)
 	mu                sync.RWMutex
 }
 
@@ -287,6 +289,28 @@ func (s *Service) GetCurrentUser() *UserProfile {
 // and its state. With a Desktop app client it also starts this sign-in's
 // callback listener on a random 127.0.0.1 port.
 func (s *Service) GenerateAuthURL() (string, string, error) {
+	return s.generateAuthURL("")
+}
+
+// GenerateCloudAuthURL starts a sign-in that also signs in to VetroLog
+// Cloud: nonce (from the cloud API) goes into Google's ID token, which is
+// handed to the SetOnIDToken hook after the sign-in completes.
+func (s *Service) GenerateCloudAuthURL(nonce string) (string, string, error) {
+	if nonce == "" {
+		return "", "", errors.New("missing cloud nonce")
+	}
+	return s.generateAuthURL(nonce)
+}
+
+// SetOnIDToken sets the hook that receives Google's ID token after a sign-in
+// started with GenerateCloudAuthURL.
+func (s *Service) SetOnIDToken(fn func(idToken, nonce string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onIDToken = fn
+}
+
+func (s *Service) generateAuthURL(nonce string) (string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -304,7 +328,7 @@ func (s *Service) GenerateAuthURL() (string, string, error) {
 	}
 
 	s.expireLoginsLocked()
-	login := &pendingLogin{createdAt: time.Now(), verifier: verifier, redirectURI: s.redirectURI}
+	login := &pendingLogin{createdAt: time.Now(), verifier: verifier, redirectURI: s.redirectURI, nonce: nonce}
 	if s.loopback {
 		srv, redirectURI, err := s.startLoopbackLocked(state)
 		if err != nil {
@@ -324,6 +348,9 @@ func (s *Service) GenerateAuthURL() (string, string, error) {
 	params.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
 	params.Set("code_challenge_method", "S256")
 	params.Set("prompt", "select_account")
+	if nonce != "" {
+		params.Set("nonce", nonce)
+	}
 
 	authURL := fmt.Sprintf("%s?%s", googleAuthEndpoint, params.Encode())
 	return authURL, state, nil
@@ -497,9 +524,13 @@ func (s *Service) HandleCallback(code string, state string) (*UserProfile, error
 
 	s.mu.RLock()
 	onSuccess := s.onLoginSuccess
+	onIDToken := s.onIDToken
 	s.mu.RUnlock()
 	if onSuccess != nil {
 		onSuccess(profile)
+	}
+	if login.nonce != "" && onIDToken != nil && tokenRes.IDToken != "" {
+		go onIDToken(tokenRes.IDToken, login.nonce)
 	}
 
 	return profile, nil
@@ -554,4 +585,3 @@ func (s *Service) loadStoredSession() {
 		s.currentUser = sess.User
 	}
 }
-

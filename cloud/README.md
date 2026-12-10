@@ -18,7 +18,7 @@ device approval and sync land in follow-up changes.
 2. The app signs in with Google (PKCE) passing that nonce, and gets an ID
    token.
 3. `POST /v1/auth/google` with the ID token, the nonce id and the device's
-   public keys → a session: a 10-minute access token (Ed25519 JWT) and a
+   public keys → a session: a 1-hour access token (Ed25519 JWT) and a
    refresh token. The first device of an account is trusted; later ones
    wait for approval from an existing device.
 4. `POST /v1/auth/refresh` spends the refresh token for a new pair. The
@@ -27,6 +27,14 @@ device approval and sync land in follow-up changes.
    that session out everywhere, except within 30 s (the app's other window
    racing), which returns `409 refresh_in_progress`.
 5. `POST /v1/auth/logout`, `GET /v1/me`.
+
+**Sign-in with a code** (VS Code Remote, machines without a browser), if
+`GOOGLE_DEVICE_CLIENT_ID` and `_SECRET` are set: the app calls
+`POST /v1/auth/device/start` and shows the code. The user enters it at
+google.com/device on any browser. The app polls `POST /v1/auth/device/poll`
+and the server polls Google. The ID token goes from Google straight to this
+server; pending sign-ins live in memory, so polling never wakes the database.
+`GET /v1/meta` reports `device_sign_in`.
 
 Refresh tokens are stored only as HMACs under `REFRESH_TOKEN_PEPPER`.
 Sign-ins, sign-outs and token theft are recorded in a hash-chained audit log.
@@ -38,7 +46,12 @@ Sign-ins, sign-outs and token theft are recorded in a hash-chained audit log.
 | `cmd/vetrolog-api` | `serve` (default) and `migrate` commands |
 | `internal/config` | settings from the environment |
 | `internal/httpx` | middleware: request ids, logging, security headers, body limit, version gate, rate limit, RFC 9457 errors |
+| `internal/auth` | Google sign-in (browser and with a code), tokens, sessions |
+| `internal/account` | download your data, delete your account |
+| `internal/keys` | encryption setup, recovery, devices, vault key rotation |
+| `internal/items` | encrypted items: changes, batched writes, history, snapshots, quotas |
 | `internal/server` | routes |
+| `cloudtest` | the real API in-process, for the app's tests |
 | `internal/store` | Postgres pool and migration runner |
 | `migrations` | numbered SQL files, embedded in the binary |
 | `protocol` | wire types shared with the app (no crypto) |
@@ -70,8 +83,12 @@ VETROLOG_TEST_DATABASE_URL=$DATABASE_URL go test -race ./...
 | `MIN_CLIENT_VERSION` | `1.6.0` | Older apps get 426 and are asked to update |
 | `SIGNUPS_OPEN` | `true` | `false`: existing users only |
 | `CLIENT_IP_HEADER` | — | Trusted proxy header with the client IP (`Fly-Client-IP` on Fly) |
-| `RATE_LIMIT_PER_MINUTE` | `120` | Per client IP (sign-in endpoints: 20) |
+| `RATE_LIMIT_PER_MINUTE` | `120` | Per client IP |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `30` | Per client IP, sign-in and token refresh endpoints |
+| `CHANGE_CACHE` | on | Answer idle sync polls and device checks from memory so the database can sleep. Set `off` when running more than one API instance |
 | `GOOGLE_CLIENT_IDS` | — | Comma-separated OAuth client ids whose ID tokens are accepted (the app's Desktop and Web clients) |
+| `GOOGLE_DEVICE_CLIENT_ID` | — | OAuth client of type "TVs and Limited Input devices", for sign-in with a code. Optional |
+| `GOOGLE_DEVICE_CLIENT_SECRET` | — | Its secret. **Secret** (unlike the Desktop client's, it stays on the server) |
 | `TOKEN_SIGNING_KEY` | — | Ed25519 seed, base64. **Secret.** From `vetrolog-api keygen` |
 | `TOKEN_SIGNING_KEY_PREV` | — | The previous key while rotating (tokens it signed stay valid) |
 | `REFRESH_TOKEN_PEPPER` | — | ≥ 32 bytes, base64. **Secret.** From `vetrolog-api keygen` |
@@ -93,7 +110,8 @@ repository, the app, or logs.
    fly apps create vetrolog-api
    fly secrets set DATABASE_URL='postgres://vetrolog_app:…@…-pooler…/neondb?sslmode=require' \
                    MIGRATE_DATABASE_URL='postgres://vetrolog_migrator:…@…/neondb?sslmode=require' \
-                   GOOGLE_CLIENT_IDS='<desktop client id>,<web client id>'
+                   GOOGLE_CLIENT_IDS='<desktop client id>,<web client id>' \
+                   GOOGLE_DEVICE_CLIENT_ID='<tv client id>' GOOGLE_DEVICE_CLIENT_SECRET='<tv client secret>'
    go run ./cmd/vetrolog-api keygen | fly secrets import   # signing key + pepper
    fly deploy
    ```
@@ -110,7 +128,9 @@ The project has no budget, so the public instance is built to cost nothing:
 - **Neon sleeps when unused.** Its free plan counts compute hours, and the
   database only sleeps when nobody is connected, so: health checks never
   query it, the pool keeps no idle connections, and nothing polls it on a
-  timer. (Later: "anything new?" sync polls are answered from memory.)
+  timer. "Anything new?" sync polls are answered from memory, and access
+  tokens and device status last an hour, so an open but idle app wakes the
+  database about once an hour, not every minute.
 - **Quotas** per user on the public instance (see `GET /v1/meta`): 1,000
   items, 64 KiB per item, 10 MiB total, 10 versions / 14 days of history,
   teams of up to 5. `SIGNUPS_OPEN=false` pauses new sign-ups if the instance

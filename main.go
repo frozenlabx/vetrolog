@@ -48,6 +48,8 @@ func main() {
 	svcs := &core.Services{}
 	if !bindingsBuild {
 		svcs = core.New("desktop", 8787)
+		svcs.StartSync()
+		defer svcs.Close()
 	}
 	appInstance := app.NewApp(svcs)
 

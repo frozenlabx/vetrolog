@@ -122,11 +122,18 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
 }));
 
 
+const applyStoredTheme = ({ theme }: { theme: ThemeMode }) => {
+  const resolved = resolveEffectiveTheme(theme);
+  applyThemeToDOM(resolved);
+  useThemeStore.setState({ theme, resolvedTheme: resolved });
+};
+
 /** Loads the saved theme from the local database. Call once at startup. */
 export function hydrateThemePref(): Promise<void> {
-  return appearancePref.hydrate(({ theme }) => {
-    const resolved = resolveEffectiveTheme(theme);
-    applyThemeToDOM(resolved);
-    useThemeStore.setState({ theme, resolvedTheme: resolved });
-  });
+  return appearancePref.hydrate(applyStoredTheme);
+}
+
+/** Applies a theme another device synced into the local database. */
+export function reloadThemePref(): Promise<void> {
+  return appearancePref.reload(applyStoredTheme);
 }

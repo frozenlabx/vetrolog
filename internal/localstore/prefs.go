@@ -109,5 +109,10 @@ func (r *PrefsRepo) Set(key string, value json.RawMessage) error {
 		INSERT INTO prefs(key, value, updated_at, sync_dirty) VALUES(?, ?, ?, 1)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, sync_dirty = 1`,
 		key, blob, time.Now().UnixMilli())
+	// Only preferences that sync schedule a sync: open tabs change with every
+	// keystroke and are uploaded on the regular schedule instead.
+	if err == nil && syncedPref(key) {
+		r.db.wrote()
+	}
 	return err
 }

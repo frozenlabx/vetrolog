@@ -66,6 +66,102 @@ export function CloseConnection(arg1) {
   return window['go']['app']['App']['CloseConnection'](arg1);
 }
 
+export function CloudApproveDevice(arg1, arg2) {
+  return window['go']['app']['App']['CloudApproveDevice'](arg1, arg2);
+}
+
+export function CloudBeginCodeSignIn() {
+  return window['go']['app']['App']['CloudBeginCodeSignIn']();
+}
+
+export function CloudBeginSignIn() {
+  return window['go']['app']['App']['CloudBeginSignIn']();
+}
+
+export function CloudCancelSignIn() {
+  return window['go']['app']['App']['CloudCancelSignIn']();
+}
+
+export function CloudConfirmRecoveryKey(arg1) {
+  return window['go']['app']['App']['CloudConfirmRecoveryKey'](arg1);
+}
+
+export function CloudConflicts() {
+  return window['go']['app']['App']['CloudConflicts']();
+}
+
+export function CloudDeleteAccount(arg1) {
+  return window['go']['app']['App']['CloudDeleteAccount'](arg1);
+}
+
+export function CloudDenyDevice(arg1) {
+  return window['go']['app']['App']['CloudDenyDevice'](arg1);
+}
+
+export function CloudDismissConflict(arg1) {
+  return window['go']['app']['App']['CloudDismissConflict'](arg1);
+}
+
+export function CloudExportAccount() {
+  return window['go']['app']['App']['CloudExportAccount']();
+}
+
+export function CloudHistory(arg1, arg2) {
+  return window['go']['app']['App']['CloudHistory'](arg1, arg2);
+}
+
+export function CloudListDevices() {
+  return window['go']['app']['App']['CloudListDevices']();
+}
+
+export function CloudRecoverWithKey(arg1) {
+  return window['go']['app']['App']['CloudRecoverWithKey'](arg1);
+}
+
+export function CloudRefresh() {
+  return window['go']['app']['App']['CloudRefresh']();
+}
+
+export function CloudRenameDevice(arg1, arg2) {
+  return window['go']['app']['App']['CloudRenameDevice'](arg1, arg2);
+}
+
+export function CloudRestoreSnapshot(arg1) {
+  return window['go']['app']['App']['CloudRestoreSnapshot'](arg1);
+}
+
+export function CloudRestoreVersion(arg1, arg2, arg3) {
+  return window['go']['app']['App']['CloudRestoreVersion'](arg1, arg2, arg3);
+}
+
+export function CloudRevokeDevice(arg1) {
+  return window['go']['app']['App']['CloudRevokeDevice'](arg1);
+}
+
+export function CloudRotateRecoveryKey() {
+  return window['go']['app']['App']['CloudRotateRecoveryKey']();
+}
+
+export function CloudSetupEncryption() {
+  return window['go']['app']['App']['CloudSetupEncryption']();
+}
+
+export function CloudSignOut() {
+  return window['go']['app']['App']['CloudSignOut']();
+}
+
+export function CloudStatus() {
+  return window['go']['app']['App']['CloudStatus']();
+}
+
+export function CloudSyncNow() {
+  return window['go']['app']['App']['CloudSyncNow']();
+}
+
+export function CloudWorkspaces() {
+  return window['go']['app']['App']['CloudWorkspaces']();
+}
+
 export function DeleteConnection(arg1) {
   return window['go']['app']['App']['DeleteConnection'](arg1);
 }

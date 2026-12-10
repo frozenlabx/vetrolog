@@ -2,10 +2,10 @@ name: Cloud API
 
 on:
   pull_request:
-    paths: ['cloud/**', '.github/workflows/cloud.yml']
+    paths: ['cloud/**', 'internal/cloud/**', 'internal/secretstore/**', 'internal/localstore/**', 'internal/core/**', 'internal/web/cloud*.go', '.github/workflows/cloud.yml']
   push:
     branches: [main]
-    paths: ['cloud/**', '.github/workflows/cloud.yml']
+    paths: ['cloud/**', 'internal/cloud/**', 'internal/secretstore/**', 'internal/localstore/**', 'internal/core/**', 'internal/web/cloud*.go', '.github/workflows/cloud.yml']
 
 permissions:
   contents: read
@@ -48,6 +48,11 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Docker image builds
         run: docker build -t vetrolog-api:ci .
+      - name: App sync and cloud client, end to end against this API (two and three devices)
+        working-directory: .
+        run: go test -race -count=1 ./internal/cloud/... ./internal/secretstore/ ./internal/localstore/ && go test -race -count=1 -run Cloud ./internal/web/
+        env:
+          VETROLOG_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
 
   deploy:
     name: Deploy to Fly.io

@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import {
   User,
-  Sparkles,
-  Shield,
   Cloud,
   Laptop,
   CheckCircle2,
@@ -20,6 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { useThemeStore } from '@/stores/useThemeStore';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { TelemetrySettingsModal } from '@/features/telemetry/components/TelemetrySettingsModal';
+import { CloudSection } from '@/features/cloud/CloudSection';
 
 interface UserProfileModalProps {
   isOpen: boolean;
@@ -27,7 +26,7 @@ interface UserProfileModalProps {
 }
 
 export function UserProfileModal({ isOpen, onClose }: UserProfileModalProps) {
-  const [activeTab, setActiveTab] = useState<'profile' | 'privacy' | 'upcoming'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'privacy' | 'cloud'>('profile');
   const [isTelemetryModalOpen, setIsTelemetryModalOpen] = useState(false);
 
   const theme = useThemeStore((s) => s.theme);
@@ -136,15 +135,15 @@ export function UserProfileModal({ isOpen, onClose }: UserProfileModalProps) {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('upcoming')}
+              onClick={() => setActiveTab('cloud')}
               className={`py-2.5 text-xs font-medium border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
-                activeTab === 'upcoming'
+                activeTab === 'cloud'
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
               }`}
             >
-              <Sparkles className="size-3 text-amber-400" />
-              <span>Upcoming Features</span>
+              <Cloud className="size-3 text-sky-400" />
+              <span>Cloud Sync</span>
             </button>
           </div>
 
@@ -254,10 +253,6 @@ export function UserProfileModal({ isOpen, onClose }: UserProfileModalProps) {
 
                 {/* System & Workspace Info */}
                 <div className="p-3.5 rounded-xl border border-border/70 bg-muted/25 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">Workspace Tier</span>
-                    <span className="font-semibold text-foreground">VetroLog Professional (Desktop)</span>
-                  </div>
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-muted-foreground">Local Engine</span>
                     <span className="font-mono text-emerald-400 flex items-center gap-1">
@@ -388,39 +383,7 @@ export function UserProfileModal({ isOpen, onClose }: UserProfileModalProps) {
               </div>
             )}
 
-            {activeTab === 'upcoming' && (
-              <div className="space-y-3">
-                <div className="p-3 rounded-xl border border-border/70 bg-muted/20 flex items-start gap-3">
-                  <Cloud className="size-4 text-sky-400 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <h4 className="text-xs font-semibold text-foreground">Cloud Sync & Backup</h4>
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      End-to-end encrypted backup of your database connection catalogs across multiple development laptops.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-xl border border-border/70 bg-muted/20 flex items-start gap-3">
-                  <Laptop className="size-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <h4 className="text-xs font-semibold text-foreground">Multi-Device Workspaces</h4>
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      Seamlessly switch between office and home setups while maintaining active saved queries and SSH profiles.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-xl border border-border/70 bg-muted/20 flex items-start gap-3">
-                  <Shield className="size-4 text-amber-400 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <h4 className="text-xs font-semibold text-foreground">Team Collaboration & Secrets Sharing</h4>
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      Share staging and testing database configurations securely with your engineering team.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
+            {activeTab === 'cloud' && <CloudSection />}
           </div>
 
           {/* Footer */}

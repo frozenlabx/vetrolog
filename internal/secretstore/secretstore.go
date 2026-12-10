@@ -119,3 +119,56 @@ func createExclusive(path string, data []byte) error {
 	}
 	return nil
 }
+
+// Get returns the secret saved under name with Put, or nil if none.
+func (f *FileStore) Get(name string) ([]byte, error) {
+	if !nameRe.MatchString(name) {
+		return nil, fmt.Errorf("invalid secret name %q", name)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, name+".secret"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
+// Put saves (replaces) the secret called name, atomically.
+func (f *FileStore) Put(name string, data []byte) error {
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("invalid secret name %q", name)
+	}
+	tmp, err := os.CreateTemp(f.dir, "."+name+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := writeAndSync(tmp, data); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(f.dir, name+".secret"))
+}
+
+// DeleteKey removes the key called name made by GetOrCreate, so the next
+// GetOrCreate makes a new one. Never use it on a key that encrypts data.
+func (f *FileStore) DeleteKey(name string) error {
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("invalid key name %q", name)
+	}
+	err := os.Remove(filepath.Join(f.dir, name+".key"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// Delete removes the secret called name (no error if it does not exist).
+func (f *FileStore) Delete(name string) error {
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("invalid secret name %q", name)
+	}
+	err := os.Remove(filepath.Join(f.dir, name+".secret"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

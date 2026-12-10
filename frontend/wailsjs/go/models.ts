@@ -509,6 +509,334 @@ export namespace auth {
 
 }
 
+export namespace cloud {
+	
+	export class CodeSignIn {
+	    userCode: string;
+	    verificationUrl: string;
+	    // Go type: time
+	    expiresAt: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new CodeSignIn(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.userCode = source["userCode"];
+	        this.verificationUrl = source["verificationUrl"];
+	        this.expiresAt = this.convertValues(source["expiresAt"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Conflict {
+	    kind: string;
+	    id: string;
+	    originalId: string;
+	    name: string;
+	    // Go type: time
+	    at: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new Conflict(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.id = source["id"];
+	        this.originalId = source["originalId"];
+	        this.name = source["name"];
+	        this.at = this.convertValues(source["at"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DeviceInfo {
+	    id: string;
+	    name: string;
+	    platform: string;
+	    surface: string;
+	    status: string;
+	    fingerprint: string;
+	    // Go type: time
+	    createdAt: any;
+	    // Go type: time
+	    lastSeenAt: any;
+	    current: boolean;
+	    keyChanged: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DeviceInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.platform = source["platform"];
+	        this.surface = source["surface"];
+	        this.status = source["status"];
+	        this.fingerprint = source["fingerprint"];
+	        this.createdAt = this.convertValues(source["createdAt"], null);
+	        this.lastSeenAt = this.convertValues(source["lastSeenAt"], null);
+	        this.current = source["current"];
+	        this.keyChanged = source["keyChanged"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DeviceWorkspace {
+	    deviceId: string;
+	    deviceName: string;
+	    platform: string;
+	    surface: string;
+	    tabs: localstore.WorkspaceTab[];
+	    active: number;
+	    omitted?: number;
+	    savedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DeviceWorkspace(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deviceId = source["deviceId"];
+	        this.deviceName = source["deviceName"];
+	        this.platform = source["platform"];
+	        this.surface = source["surface"];
+	        this.tabs = this.convertValues(source["tabs"], localstore.WorkspaceTab);
+	        this.active = source["active"];
+	        this.omitted = source["omitted"];
+	        this.savedAt = source["savedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class HistoryEntry {
+	    rev: number;
+	    // Go type: time
+	    at: any;
+	    device?: string;
+	    deleted: boolean;
+	    data?: number[];
+	    unreadable?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new HistoryEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rev = source["rev"];
+	        this.at = this.convertValues(source["at"], null);
+	        this.device = source["device"];
+	        this.deleted = source["deleted"];
+	        this.data = source["data"];
+	        this.unreadable = source["unreadable"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SyncStatus {
+	    ready: boolean;
+	    syncing: boolean;
+	    // Go type: time
+	    lastSyncAt?: any;
+	    lastError?: string;
+	    changes: number;
+	    conflicts: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ready = source["ready"];
+	        this.syncing = source["syncing"];
+	        this.lastSyncAt = this.convertValues(source["lastSyncAt"], null);
+	        this.lastError = source["lastError"];
+	        this.changes = source["changes"];
+	        this.conflicts = source["conflicts"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class UserInfo {
+	    id: string;
+	    email: string;
+	    name: string;
+	    picture: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UserInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.email = source["email"];
+	        this.name = source["name"];
+	        this.picture = source["picture"];
+	    }
+	}
+	export class Status {
+	    available: boolean;
+	    signedIn: boolean;
+	    signingIn: boolean;
+	    user?: UserInfo;
+	    device?: DeviceInfo;
+	    setupDone: boolean;
+	    recoveryConfirmed: boolean;
+	    unlocked: boolean;
+	    rotationPending: boolean;
+	    offline: boolean;
+	    error?: string;
+	    sync: SyncStatus;
+	    codeSignIn?: CodeSignIn;
+	
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.signedIn = source["signedIn"];
+	        this.signingIn = source["signingIn"];
+	        this.user = this.convertValues(source["user"], UserInfo);
+	        this.device = this.convertValues(source["device"], DeviceInfo);
+	        this.setupDone = source["setupDone"];
+	        this.recoveryConfirmed = source["recoveryConfirmed"];
+	        this.unlocked = source["unlocked"];
+	        this.rotationPending = source["rotationPending"];
+	        this.offline = source["offline"];
+	        this.error = source["error"];
+	        this.sync = this.convertValues(source["sync"], SyncStatus);
+	        this.codeSignIn = this.convertValues(source["codeSignIn"], CodeSignIn);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+
+}
+
 export namespace localstore {
 	
 	export class SavedQuery {
@@ -533,6 +861,22 @@ export namespace localstore {
 	        this.query = source["query"];
 	        this.createdAt = source["createdAt"];
 	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class WorkspaceTab {
+	    title: string;
+	    query: string;
+	    databaseId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceTab(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.query = source["query"];
+	        this.databaseId = source["databaseId"];
 	    }
 	}
 

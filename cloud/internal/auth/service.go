@@ -38,9 +38,6 @@ const (
 	reuseGrace = 30 * time.Second
 	// Device signatures must be this fresh.
 	signatureSkew = 5 * time.Minute
-	// How long a device's status is trusted from memory. Revocations made by
-	// this server clear it at once (the API runs as one machine).
-	deviceCacheTTL = 10 * time.Minute
 )
 
 // Error is a failure the client should see, with a stable code.
@@ -74,12 +71,13 @@ type Principal struct {
 
 // Service implements sign-in.
 type Service struct {
-	pool   *pgxpool.Pool
-	cfg    config.Config
-	tokens *Tokens
-	google IDTokenVerifier
-	log    *slog.Logger
-	now    func() time.Time
+	devFlow deviceFlow // sign-in with a code (device_flow.go)
+	pool    *pgxpool.Pool
+	cfg     config.Config
+	tokens  *Tokens
+	google  IDTokenVerifier
+	log     *slog.Logger
+	now     func() time.Time
 
 	mu      sync.Mutex
 	devices map[string]cachedDevice
@@ -149,22 +147,35 @@ func (s *Service) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignI
 		return nil, fail(http.StatusForbidden, protocol.CodeUnauthorized, "Your Google account's email address is not verified.")
 	}
 
+	// The nonce is single use and must be the one in the ID token.
+	consumeNonce := func(tx pgx.Tx, now time.Time) error {
+		tag, err := tx.Exec(ctx, `UPDATE app.auth_nonces SET used_at = $3
+			WHERE id = $1 AND nonce_hash = $2 AND used_at IS NULL AND expires_at > $3`,
+			req.NonceID, nonceHash(id.Nonce), now)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fail(http.StatusUnauthorized, protocol.CodeUnauthorized, "This sign-in expired. Please try again.")
+		}
+		return nil
+	}
+	return s.signIn(ctx, id, req.Device, consumeNonce)
+}
+
+// signIn creates (or finds) the user of a verified Google identity and
+// registers the device. check runs first inside the transaction.
+func (s *Service) signIn(ctx context.Context, id *Identity, reg protocol.DeviceRegistration, check func(tx pgx.Tx, now time.Time) error) (*protocol.Session, error) {
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-
-	// The nonce is single use and must be the one in the ID token.
-	tag, err := tx.Exec(ctx, `UPDATE app.auth_nonces SET used_at = $3
-		WHERE id = $1 AND nonce_hash = $2 AND used_at IS NULL AND expires_at > $3`,
-		req.NonceID, nonceHash(id.Nonce), now)
-	if err != nil {
-		return nil, err
-	}
-	if tag.RowsAffected() != 1 {
-		return nil, fail(http.StatusUnauthorized, protocol.CodeUnauthorized, "This sign-in expired. Please try again.")
+	if check != nil {
+		if err := check(tx, now); err != nil {
+			return nil, err
+		}
 	}
 
 	var exists bool
@@ -191,20 +202,23 @@ func (s *Service) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignI
 	}
 
 	// Serialize this user's sign-ins: only the very first device is trusted
-	// without approval.
+	// without approval. Once encryption is set up, a new device always needs
+	// another device's approval or the recovery key, even if every other
+	// device has signed out (a stolen Google account alone gets nothing).
 	if _, err := tx.Exec(ctx, "SELECT 1 FROM app.users WHERE id = $1 FOR UPDATE", user.ID); err != nil {
 		return nil, err
 	}
 	var active int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM app.devices WHERE user_id = $1 AND status = 'active'", user.ID).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.devices WHERE user_id = $1 AND status = 'active')
+		+ (SELECT count(*) FROM app.user_keys WHERE user_id = $1)`, user.ID).Scan(&active); err != nil {
 		return nil, err
 	}
 	dev := protocol.Device{
 		ID:          uuid.Must(uuid.NewV7()).String(),
-		Name:        req.Device.Name,
-		Platform:    req.Device.Platform,
-		Surface:     req.Device.Surface,
-		Fingerprint: protocol.DeviceFingerprint(req.Device.EncPublicKey, req.Device.SignPublicKey),
+		Name:        reg.Name,
+		Platform:    reg.Platform,
+		Surface:     reg.Surface,
+		Fingerprint: protocol.DeviceFingerprint(reg.EncPublicKey, reg.SignPublicKey),
 		Status:      protocol.DevicePending,
 	}
 	if active == 0 {
@@ -212,7 +226,7 @@ func (s *Service) SignInWithGoogle(ctx context.Context, req protocol.GoogleSignI
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO app.devices(id, user_id, name, platform, surface, enc_pubkey, sign_pubkey, fingerprint, status)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING created_at, last_seen_at`,
-		dev.ID, user.ID, dev.Name, dev.Platform, dev.Surface, req.Device.EncPublicKey, req.Device.SignPublicKey, dev.Fingerprint, dev.Status,
+		dev.ID, user.ID, dev.Name, dev.Platform, dev.Surface, reg.EncPublicKey, reg.SignPublicKey, dev.Fingerprint, dev.Status,
 	).Scan(&dev.CreatedAt, &dev.LastSeenAt)
 	if err != nil {
 		return nil, err
@@ -399,21 +413,36 @@ func (s *Service) Me(ctx context.Context, p *Principal) (*protocol.Me, error) {
 	return &protocol.Me{User: u, Device: d}, tx.Commit(ctx)
 }
 
-// SignOut ends the caller's sign-in (its refresh tokens stop working).
+// SignOut removes the calling device: its sessions end, it is marked
+// revoked, and the vault keys wrapped to it are deleted.
 func (s *Service) SignOut(ctx context.Context, p *Principal) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "UPDATE app.refresh_tokens SET revoked_at = $3 WHERE family_id = $1 AND user_id = $2 AND revoked_at IS NULL",
-		p.FamilyID, p.UserID, s.now()); err != nil {
+	now := s.now()
+	// The app forgets its device keys on sign-out, so the device is gone for
+	// good: end all its sessions and drop the vault keys wrapped to it.
+	if _, err := tx.Exec(ctx, "UPDATE app.refresh_tokens SET revoked_at = $3 WHERE device_id = $1 AND user_id = $2 AND revoked_at IS NULL",
+		p.DeviceID, p.UserID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE app.devices SET status = 'revoked', revoked_at = $3 WHERE id = $1 AND user_id = $2",
+		p.DeviceID, p.UserID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM app.vault_key_grants WHERE grantee_type = 'device' AND grantee_id = $1", p.DeviceID); err != nil {
 		return err
 	}
 	if err := audit.Append(ctx, tx, audit.Event{UserID: p.UserID, DeviceID: p.DeviceID, Action: "user.signed_out"}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.ForgetDevice(p.DeviceID)
+	return nil
 }
 
 // Authenticate checks a request's bearer token. Device status comes from
@@ -473,7 +502,7 @@ func (s *Service) cacheDevice(deviceID, status string) {
 			}
 		}
 	}
-	s.devices[deviceID] = cachedDevice{status: status, until: now.Add(deviceCacheTTL)}
+	s.devices[deviceID] = cachedDevice{status: status, until: now.Add(s.cfg.DeviceCacheTTL)}
 }
 
 // ForgetDevice drops a device's cached status (call after revoking it).

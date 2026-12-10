@@ -135,7 +135,11 @@ func (r *SavedQueryRepo) Save(q SavedQuery) (SavedQuery, error) {
 		q.ID, q.Name, q.Folder, q.Description, q.Query, q.CreatedAt, q.UpdatedAt); err != nil {
 		return SavedQuery{}, err
 	}
-	return q, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return SavedQuery{}, err
+	}
+	r.db.wrote()
+	return q, nil
 }
 
 // Delete removes a saved query, leaving a tombstone (without the SQL) for
@@ -153,5 +157,6 @@ func (r *SavedQueryRepo) Delete(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrSavedQueryNotFound
 	}
+	r.db.wrote()
 	return nil
 }

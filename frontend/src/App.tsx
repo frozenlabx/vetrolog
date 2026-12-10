@@ -9,6 +9,7 @@ import { useConnectionManagerStore } from './stores/useConnectionManagerStore';
 import { useStagedChangesStore } from './stores/useStagedChangesStore';
 import { usePlaygroundStore, hydratePlaygroundPrefs } from './stores/usePlaygroundStore';
 import { useThemeStore, hydrateThemePref } from './stores/useThemeStore';
+import { watchCloudSync } from './features/cloud/syncWatcher';
 import * as AppBindings from '../wailsjs/go/app/App';
 
 export function App() {
@@ -33,6 +34,9 @@ export function App() {
     void hydratePlaygroundPrefs();
     void hydrateThemePref();
   }, []);
+
+  // Changes synced from the user's other devices show up without a restart.
+  useEffect(() => watchCloudSync(), []);
 
   // 1. Fetch initial connection state from Go backend
   useEffect(() => {

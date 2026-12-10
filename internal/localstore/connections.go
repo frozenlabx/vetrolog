@@ -275,6 +275,7 @@ func (r *ConnectionRepo) Save(cfg *types.ConnectionConfig) (*types.ConnectionSum
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	r.db.wrote()
 	cfg.CreatedAt = plain.CreatedAt
 	sum := summaryOf(cfg)
 	return &sum, nil
@@ -287,10 +288,16 @@ func (r *ConnectionRepo) Delete(id string) error {
 	ctx, cancel := ctxTimeout()
 	defer cancel()
 	now := time.Now().UnixMilli()
-	_, err := r.db.sql.ExecContext(ctx, `
+	res, err := r.db.sql.ExecContext(ctx, `
 		UPDATE connections SET secrets = NULL, deleted_at = ?, updated_at = ?, sync_dirty = 1
 		WHERE id = ? AND deleted_at IS NULL`, now, now, id)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.db.wrote()
+	}
+	return nil
 }
 
 func summaryOf(c *types.ConnectionConfig) types.ConnectionSummary {

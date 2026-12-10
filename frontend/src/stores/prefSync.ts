@@ -37,6 +37,11 @@ export interface PrefSync<T> {
    * kept only in the browser into the database (once).
    */
   hydrate: (apply: (value: T) => void) => Promise<void>;
+  /**
+   * Re-reads the database after another device changed the value (cloud
+   * sync) and applies it, unless a local change is still being saved.
+   */
+  reload: (apply: (value: T) => void) => Promise<void>;
   flush: () => Promise<void>;
 }
 
@@ -121,6 +126,22 @@ export function createPrefSync<T>(opts: PrefSyncOptions<T>): PrefSync<T> {
       } catch {
         // Database unavailable: keep the value in the browser instead.
         keepLocal(stored);
+      }
+    },
+
+    async reload(apply) {
+      if (queued) return;
+      try {
+        const raw = (await prefsApi.get(key())) as Partial<StoredPref<unknown>> | null;
+        if (!raw || typeof raw !== 'object' || !('value' in raw) || queued) return;
+        const value = opts.parse(raw.value);
+        if (value === null || JSON.stringify(value) === last) return;
+        const stored = { at: Number(raw.at) || Date.now(), value };
+        last = JSON.stringify(value);
+        apply(value);
+        if (opts.keepLocalCopy) keepLocal(stored);
+      } catch {
+        // Database unavailable: keep what is shown.
       }
     },
 

@@ -18,6 +18,7 @@ import (
 
 	"vetrolog/internal/adb"
 	"vetrolog/internal/auth"
+	"vetrolog/internal/cloud"
 	"vetrolog/internal/core"
 	"vetrolog/internal/db"
 	"vetrolog/internal/db/types"
@@ -28,6 +29,7 @@ import (
 
 // Server handles the HTTP REST API and serves the embedded React frontend
 type Server struct {
+	svcs        *core.Services // nil in the desktop window (main owns them)
 	host        string
 	port        int
 	token       string
@@ -37,6 +39,7 @@ type Server struct {
 	authService *auth.Service
 	telemetry   *telemetry.Service
 	queries     *localstore.SavedQueryRepo
+	cloud       *cloud.Service
 	prefs       *localstore.PrefsRepo
 }
 
@@ -52,6 +55,7 @@ func NewServer(assets embed.FS, host string, port int, token string) *Server {
 	svcs := core.New("web", port)
 
 	return &Server{
+		svcs:        svcs,
 		host:        host,
 		port:        port,
 		token:       token,
@@ -61,6 +65,7 @@ func NewServer(assets embed.FS, host string, port int, token string) *Server {
 		authService: svcs.Auth,
 		telemetry:   svcs.Telemetry,
 		queries:     svcs.SavedQueries,
+		cloud:       svcs.Cloud,
 		prefs:       svcs.Prefs,
 	}
 }
@@ -89,6 +94,7 @@ func newAPIServer(svcs *core.Services) *Server {
 		authService: svcs.Auth,
 		telemetry:   svcs.Telemetry,
 		queries:     svcs.SavedQueries,
+		cloud:       svcs.Cloud,
 		prefs:       svcs.Prefs,
 	}
 }
@@ -98,6 +104,7 @@ func (s *Server) handler() http.Handler {
 	s.registerAPIRoutes(mux)
 	s.registerRemoteRoutes(mux)
 	s.registerSavedQueryRoutes(mux)
+	s.registerCloudRoutes(mux)
 	s.registerPrefsRoutes(mux)
 	return enableCORS(s.authMiddleware(mux))
 }
@@ -105,12 +112,15 @@ func (s *Server) handler() http.Handler {
 // StartServer launches the HTTP server and optionally launches the browser
 func StartServer(assets embed.FS, host string, port int, token string, openBrowser bool) error {
 	srv := NewServer(assets, host, port, token)
+	srv.svcs.StartSync()
+	defer srv.svcs.Close()
 	mux := http.NewServeMux()
 
 	// Register API routes
 	srv.registerAPIRoutes(mux)
 	srv.registerRemoteRoutes(mux)
 	srv.registerSavedQueryRoutes(mux)
+	srv.registerCloudRoutes(mux)
 	srv.registerPrefsRoutes(mux)
 
 	// Register static asset server with SPA fallback

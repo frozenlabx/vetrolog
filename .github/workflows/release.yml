@@ -30,7 +30,7 @@ jobs:
             wails_platform: linux/amd64
             artifact_name: VetroLog-Linux-x64
     env:
-      BUILD_LDFLAGS: "-X vetrolog/internal/auth.DefaultClientID=${{ secrets.VETROLOG_GOOGLE_CLIENT_ID }} -X vetrolog/internal/auth.DefaultClientSecret=${{ secrets.VETROLOG_GOOGLE_CLIENT_SECRET }} -X vetrolog/internal/auth.DefaultDesktopClientID=${{ secrets.VETROLOG_GOOGLE_DESKTOP_CLIENT_ID }} -X vetrolog/internal/auth.DefaultDesktopClientSecret=${{ secrets.VETROLOG_GOOGLE_DESKTOP_CLIENT_SECRET }} -X vetrolog/internal/telemetry.DefaultMeasurementID=${{ secrets.VETROLOG_GA_MEASUREMENT_ID }} -X vetrolog/internal/telemetry.DefaultAPISecret=${{ secrets.VETROLOG_GA_API_SECRET }}"
+      BUILD_LDFLAGS: "-X vetrolog/internal/auth.DefaultClientID=${{ secrets.VETROLOG_GOOGLE_CLIENT_ID }} -X vetrolog/internal/auth.DefaultClientSecret=${{ secrets.VETROLOG_GOOGLE_CLIENT_SECRET }} -X vetrolog/internal/auth.DefaultDesktopClientID=${{ secrets.VETROLOG_GOOGLE_DESKTOP_CLIENT_ID }} -X vetrolog/internal/auth.DefaultDesktopClientSecret=${{ secrets.VETROLOG_GOOGLE_DESKTOP_CLIENT_SECRET }} -X vetrolog/internal/telemetry.DefaultMeasurementID=${{ secrets.VETROLOG_GA_MEASUREMENT_ID }} -X vetrolog/internal/telemetry.DefaultAPISecret=${{ secrets.VETROLOG_GA_API_SECRET }} -X vetrolog/internal/cloud.DefaultAPIURL=${{ vars.VETROLOG_CLOUD_API_URL }}"
 
     steps:
       - name: Checkout Code
