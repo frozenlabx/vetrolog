@@ -7,8 +7,8 @@ import { useDatabaseStore } from './stores/useDatabaseStore';
 import { useAdbStore } from './stores/useAdbStore';
 import { useConnectionManagerStore } from './stores/useConnectionManagerStore';
 import { useStagedChangesStore } from './stores/useStagedChangesStore';
-import { usePlaygroundStore } from './stores/usePlaygroundStore';
-import { useThemeStore } from './stores/useThemeStore';
+import { usePlaygroundStore, hydratePlaygroundPrefs } from './stores/usePlaygroundStore';
+import { useThemeStore, hydrateThemePref } from './stores/useThemeStore';
 import * as AppBindings from '../wailsjs/go/app/App';
 
 export function App() {
@@ -27,6 +27,12 @@ export function App() {
   const updateRowLocally = useDatabaseStore((s) => s.updateRowLocally);
   const deleteRowLocally = useDatabaseStore((s) => s.deleteRowLocally);
   const pageSize = useDatabaseStore((s) => s.pageSize);
+
+  // 0. Open tabs, AI settings and theme live in the local database
+  useEffect(() => {
+    void hydratePlaygroundPrefs();
+    void hydrateThemePref();
+  }, []);
 
   // 1. Fetch initial connection state from Go backend
   useEffect(() => {
@@ -54,7 +60,7 @@ export function App() {
       if (!data) return;
 
       if (data.type === 'themeChange' && (data.theme === 'light' || data.theme === 'dark')) {
-        useThemeStore.getState().setTheme(data.theme);
+        useThemeStore.getState().setTheme(data.theme, { persist: false });
       }
       if (data.type === 'openFile' && typeof data.filePath === 'string') {
         useConnectionManagerStore.getState().openLocalFile(data.filePath);

@@ -54,6 +54,13 @@ var migrations = []string{
 		sync_dirty  INTEGER NOT NULL DEFAULT 1
 	);
 	CREATE INDEX saved_queries_by_folder ON saved_queries(deleted_at, folder, name);`,
+	// v3: preferences (open tabs per app, AI and appearance settings).
+	`CREATE TABLE prefs (
+		key        TEXT PRIMARY KEY,
+		value      BLOB NOT NULL,           -- encrypted JSON
+		updated_at INTEGER NOT NULL,        -- unix ms
+		sync_dirty INTEGER NOT NULL DEFAULT 1
+	);`,
 }
 
 // Open opens (creating if needed) the database at path and brings its schema

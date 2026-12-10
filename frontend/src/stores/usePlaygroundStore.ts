@@ -5,12 +5,13 @@ import {
   SimulationResult,
   AIConfig,
 } from '@/types/database';
-import { apiBridge } from '@/services/apiBridge';
+import { apiBridge, isWailsApp } from '@/services/apiBridge';
 import { formatSqlIdentifier } from '@/features/playground/services/sqlIdentifier';
 import { useAdbStore } from './useAdbStore';
 import { useDatabaseStore } from './useDatabaseStore';
 import { useConnectionManagerStore } from './useConnectionManagerStore';
 import { telemetry } from '@/features/telemetry/telemetryService';
+import { createPrefSync } from './prefSync';
 
 export type PlaygroundTab = 'results' | 'plan' | 'profiler' | 'advisor' | 'history' | 'saved';
 export type WorkspaceView = 'grid' | 'playground' | 'diagram';
@@ -155,51 +156,81 @@ const DEFAULT_AI_CONFIG: AIConfig = {
 const TABS_STORAGE_KEY = 'vetrolog_query_tabs';
 const DEFAULT_INITIAL_QUERY = "SELECT * FROM sqlite_master WHERE type = 'table';";
 
-function loadStoredAiConfig(): AIConfig {
-  try {
-    const raw = localStorage.getItem('vetrolog_ai_config');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed.modelName === 'gemini-1.5-flash') {
-        parsed.modelName = 'gemini-2.5-flash';
-      }
-      return { ...DEFAULT_AI_CONFIG, ...parsed };
-    }
-  } catch {
-    // Ignore storage parse issues
+const AI_CONFIG_KEY = 'vetrolog_ai_config';
+
+function parseAiConfig(raw: unknown): AIConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = { ...(raw as Partial<AIConfig>) };
+  if (parsed.modelName === 'gemini-1.5-flash') {
+    parsed.modelName = 'gemini-2.5-flash';
   }
-  return DEFAULT_AI_CONFIG;
+  return { ...DEFAULT_AI_CONFIG, ...parsed };
 }
 
-function loadStoredTabs(): { tabs: QueryTab[]; activeTabId: string } {
+function readLocalAiConfig(): AIConfig | null {
+  try {
+    const raw = localStorage.getItem(AI_CONFIG_KEY);
+    return raw ? parseAiConfig(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadStoredAiConfig(): AIConfig {
+  return readLocalAiConfig() ?? DEFAULT_AI_CONFIG;
+}
+
+// AI settings hold API keys: once the local database has them, they are
+// removed from browser storage.
+const aiConfigPref = createPrefSync<AIConfig>({
+  key: 'settings.ai',
+  localKey: AI_CONFIG_KEY,
+  readLocal: readLocalAiConfig,
+  writeLocal: (v) => localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(v)),
+  parse: parseAiConfig,
+  keepLocalCopy: false,
+});
+
+interface StoredTabs {
+  tabs: QueryTab[];
+  activeTabId: string;
+}
+
+function parseStoredTabs(parsed: unknown): StoredTabs | null {
+  const doc = parsed as { tabs?: unknown; activeTabId?: unknown } | null;
+  if (!doc || !Array.isArray(doc.tabs) || doc.tabs.length === 0) return null;
+  const tabs: QueryTab[] = doc.tabs.map((t: any, idx: number) => ({
+    id: t.id || `tab_${Date.now()}_${idx}`,
+    title: t.title || `Query ${idx + 1}`,
+    query: typeof t.query === 'string' ? t.query : DEFAULT_INITIAL_QUERY,
+    createdAt: t.createdAt || Date.now(),
+    databaseId: t.databaseId || undefined,
+    result: null,
+    queryPlan: null,
+    filterText: '',
+    sortCol: null,
+    sortAsc: true,
+    currentPage: 1,
+    pageSize: 50,
+  }));
+  const activeTabId = tabs.some((t) => t.id === doc.activeTabId)
+    ? (doc.activeTabId as string)
+    : tabs[0].id;
+  return { tabs, activeTabId };
+}
+
+function readLocalTabs(): StoredTabs | null {
   try {
     const raw = localStorage.getItem(TABS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
-        const tabs: QueryTab[] = parsed.tabs.map((t: any, idx: number) => ({
-          id: t.id || `tab_${Date.now()}_${idx}`,
-          title: t.title || `Query ${idx + 1}`,
-          query: typeof t.query === 'string' ? t.query : DEFAULT_INITIAL_QUERY,
-          createdAt: t.createdAt || Date.now(),
-          databaseId: t.databaseId || undefined,
-          result: null,
-          queryPlan: null,
-          filterText: '',
-          sortCol: null,
-          sortAsc: true,
-          currentPage: 1,
-          pageSize: 50,
-        }));
-        const activeTabId = tabs.some((t) => t.id === parsed.activeTabId)
-          ? parsed.activeTabId
-          : tabs[0].id;
-        return { tabs, activeTabId };
-      }
-    }
+    return raw ? parseStoredTabs(JSON.parse(raw)) : null;
   } catch {
-    // Ignore parse issues
+    return null;
   }
+}
+
+function loadStoredTabs(): StoredTabs {
+  const stored = readLocalTabs();
+  if (stored) return stored;
 
   const defaultTab: QueryTab = {
     id: `tab_${Date.now()}`,
@@ -215,22 +246,33 @@ function loadStoredTabs(): { tabs: QueryTab[]; activeTabId: string } {
   return { tabs: [defaultTab], activeTabId: defaultTab.id };
 }
 
-function saveTabsToStorage(tabs: QueryTab[], activeTabId: string) {
-  try {
-    const serialized = tabs.map((t) => ({
+/** Only what is worth keeping: results and plans are not saved. */
+function serializeTabs(tabs: QueryTab[], activeTabId: string) {
+  return {
+    tabs: tabs.map((t) => ({
       id: t.id,
       title: t.title,
       query: t.query,
       createdAt: t.createdAt,
       databaseId: t.databaseId,
-    }));
-    localStorage.setItem(
-      TABS_STORAGE_KEY,
-      JSON.stringify({ tabs: serialized, activeTabId })
-    );
-  } catch {
-    // Ignore storage write issues
-  }
+    })),
+    activeTabId,
+  };
+}
+
+// Open tabs are kept per app: the desktop app and VS Code each have their own.
+const tabsPref = createPrefSync<StoredTabs>({
+  key: () => (isWailsApp() ? 'workspace.desktop' : 'workspace.web'),
+  localKey: TABS_STORAGE_KEY,
+  readLocal: readLocalTabs,
+  writeLocal: (v) => localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(serializeTabs(v.tabs, v.activeTabId))),
+  parse: parseStoredTabs,
+  keepLocalCopy: true,
+});
+
+function saveTabsToStorage(tabs: QueryTab[], activeTabId: string) {
+  const doc = serializeTabs(tabs, activeTabId);
+  tabsPref.save(doc as StoredTabs);
 }
 
 function formatSqlQuery(sql: string): string {
@@ -265,6 +307,9 @@ function formatSqlQuery(sql: string): string {
 
 const initialTabsState = loadStoredTabs();
 const initialActiveTab = initialTabsState.tabs.find((t) => t.id === initialTabsState.activeTabId) || initialTabsState.tabs[0];
+tabsPref.prime(serializeTabs(initialTabsState.tabs, initialTabsState.activeTabId) as StoredTabs);
+const initialAiConfig = loadStoredAiConfig();
+aiConfigPref.prime(initialAiConfig);
 
 export const usePlaygroundStore = create<PlaygroundState>((set, get) => ({
   activeWorkspaceView: 'grid',
@@ -572,17 +617,13 @@ export const usePlaygroundStore = create<PlaygroundState>((set, get) => ({
   lastSelectivity: null,
   executionHistory: [],
 
-  aiConfig: loadStoredAiConfig(),
+  aiConfig: initialAiConfig,
   isAiSettingsOpen: false,
   setIsAiSettingsOpen: (open) => set({ isAiSettingsOpen: open }),
   setAiConfig: (update) =>
     set((state) => {
       const merged = { ...state.aiConfig, ...update };
-      try {
-        localStorage.setItem('vetrolog_ai_config', JSON.stringify(merged));
-      } catch {
-        // Safe fallback
-      }
+      aiConfigPref.save(merged);
       return { aiConfig: merged };
     }),
 
@@ -920,3 +961,23 @@ export const usePlaygroundStore = create<PlaygroundState>((set, get) => ({
     }));
   },
 }));
+
+/**
+ * Loads open tabs and AI settings from the local database (shared with the
+ * other VetroLog app on this machine) and moves values that older versions
+ * kept in browser storage into it. Call once at startup.
+ */
+export async function hydratePlaygroundPrefs(): Promise<void> {
+  await Promise.all([
+    tabsPref.hydrate((stored) => {
+      const active = stored.tabs.find((t) => t.id === stored.activeTabId) ?? stored.tabs[0];
+      usePlaygroundStore.setState({
+        tabs: stored.tabs,
+        activeTabId: active.id,
+        query: active.query,
+        queryPlan: null,
+      });
+    }),
+    aiConfigPref.hydrate((aiConfig) => usePlaygroundStore.setState({ aiConfig })),
+  ]);
+}
