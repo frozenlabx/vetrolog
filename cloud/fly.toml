@@ -1,6 +1,6 @@
 # Fly.io config for the public VetroLog Cloud API (free plan: one small
 # machine in Singapore, next to Neon's ap-southeast-1). Deploy from cloud/:
-#   fly deploy
+#   fly deploy --remote-only --ha=false   (first deploy: one machine, not two)
 app = "vetrolog-api"
 primary_region = "sin"
 kill_signal = "SIGTERM"
