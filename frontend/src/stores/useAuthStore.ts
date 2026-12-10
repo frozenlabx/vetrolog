@@ -27,6 +27,9 @@ export interface AuthState {
   clearError: () => void;
 }
 
+// The sign-in being waited for (polling the status until it completes).
+let loginPollTimer: ReturnType<typeof setInterval> | null = null;
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   isAuthenticated: false,
   user: null,
@@ -61,12 +64,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   loginWithGoogle: async () => {
+    // Starting again (e.g. the browser tab was closed) replaces the old wait.
+    if (loginPollTimer) {
+      clearInterval(loginPollTimer);
+      loginPollTimer = null;
+    }
     set({ isAuthenticating: true, error: null });
-    let pollTimer: any = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
 
     const stopPolling = () => {
       if (pollTimer) {
         clearInterval(pollTimer);
+        if (loginPollTimer === pollTimer) loginPollTimer = null;
         pollTimer = null;
       }
       set({ isAuthenticating: false });
@@ -81,10 +90,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
         // Poll for completion while external browser handles Google authentication
         let attempts = 0;
-        pollTimer = setInterval(async () => {
+        pollTimer = loginPollTimer = setInterval(async () => {
           attempts++;
           await get().checkAuthStatus();
-          if (get().isAuthenticated || attempts > 60) {
+          if (get().isAuthenticated || attempts > 400) {
             stopPolling();
           }
         }, 1500);
@@ -107,10 +116,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       window.open(authUrl, '_blank', 'noopener,noreferrer');
       let attempts = 0;
-      pollTimer = setInterval(async () => {
+      pollTimer = loginPollTimer = setInterval(async () => {
         attempts++;
         await get().checkAuthStatus();
-        if (get().isAuthenticated || attempts > 60) {
+        if (get().isAuthenticated || attempts > 400) {
           stopPolling();
         }
       }, 1500);
