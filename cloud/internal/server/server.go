@@ -10,6 +10,7 @@ import (
 	"vetrolog/cloud/internal/auth"
 	"vetrolog/cloud/internal/config"
 	"vetrolog/cloud/internal/httpx"
+	"vetrolog/cloud/internal/keys"
 	"vetrolog/cloud/protocol"
 )
 
@@ -22,6 +23,7 @@ type Server struct {
 	log  *slog.Logger
 	pool *pgxpool.Pool // nil in tests that need no database
 	auth *auth.Service // nil when sign-in is not configured
+	keys *keys.Service // nil when auth is
 	mux  *http.ServeMux
 }
 
@@ -48,9 +50,11 @@ func New(cfg config.Config, log *slog.Logger, pool *pgxpool.Pool, opts ...Option
 			o.google = auth.NewGoogleVerifier(cfg.GoogleClientIDs, auth.GoogleIssuer, auth.GoogleJWKSURL)
 		}
 		s.auth = auth.NewService(pool, cfg, o.google, log)
+		s.keys = keys.NewService(pool, log, s.auth.ForgetDevice)
 	}
 	s.routes()
 	s.authRoutes()
+	s.keysRoutes()
 	return s
 }
 

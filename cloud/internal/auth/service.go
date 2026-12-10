@@ -52,9 +52,12 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Code + ": " + e.Detail }
 
-func fail(status int, code, detail string) *Error {
+// Fail makes an Error.
+func Fail(status int, code, detail string) *Error {
 	return &Error{Status: status, Code: code, Detail: detail}
 }
+
+func fail(status int, code, detail string) *Error { return Fail(status, code, detail) }
 
 var (
 	errSignInAgain = fail(http.StatusUnauthorized, protocol.CodeUnauthorized, "Please sign in again.")
