@@ -1,0 +1,73 @@
+name: Cloud API
+
+on:
+  pull_request:
+    paths: ['cloud/**', '.github/workflows/cloud.yml']
+  push:
+    branches: [main]
+    paths: ['cloud/**', '.github/workflows/cloud.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Cloud API tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: cloud/go.mod
+          cache-dependency-path: cloud/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l .; exit 1)
+      - run: go vet ./...
+      - name: Tests (with Postgres 17)
+        run: go test -race -count=1 ./...
+        env:
+          VETROLOG_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      - name: The server never imports the app's code (it must not be able to decrypt)
+        run: |
+          if go list -deps ./... | grep -E '^vetrolog/internal/'; then
+            echo "cloud/ must not import vetrolog/internal/..."; exit 1
+          fi
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Docker image builds
+        run: docker build -t vetrolog-api:ci .
+
+  deploy:
+    name: Deploy to Fly.io
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: deploy-cloud
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v7
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - name: Deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "::notice::FLY_API_TOKEN is not set; skipping deploy"
+            exit 0
+          fi
+          flyctl deploy --remote-only

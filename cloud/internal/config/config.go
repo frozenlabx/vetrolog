@@ -1,0 +1,112 @@
+// Package config reads the API's settings from the environment. Secrets
+// (database URLs, signing keys) come only from the environment (Fly
+// secrets), never from files in the repository.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"vetrolog/cloud/protocol"
+)
+
+// Config is the API configuration.
+type Config struct {
+	Addr               string        // listen address, e.g. ":8080"
+	DatabaseURL        string        // pooled endpoint, role vetrolog_app
+	MigrateDatabaseURL string        // direct endpoint, role vetrolog_migrator
+	MinClientVersion   string        // older apps get 426 Upgrade Required
+	SignupsOpen        bool          // false: existing users only
+	ClientIPHeader     string        // trusted proxy header with the client IP ("Fly-Client-IP")
+	RateLimitPerMinute int           // per client IP
+	ShutdownTimeout    time.Duration //
+	Limits             protocol.Limits
+}
+
+// Load reads the configuration with getenv (os.Getenv in production).
+func Load(getenv func(string) string) (Config, error) {
+	c := Config{
+		Addr:               or(getenv("ADDR"), ":8080"),
+		DatabaseURL:        getenv("DATABASE_URL"),
+		MigrateDatabaseURL: or(getenv("MIGRATE_DATABASE_URL"), getenv("DATABASE_URL")),
+		MinClientVersion:   or(getenv("MIN_CLIENT_VERSION"), "1.6.0"),
+		SignupsOpen:        getenv("SIGNUPS_OPEN") != "false",
+		ClientIPHeader:     getenv("CLIENT_IP_HEADER"),
+		ShutdownTimeout:    15 * time.Second,
+		// Sized for the free public instance (see cloud/README.md, "Staying inside the free tiers").
+		Limits: protocol.Limits{
+			MaxItems:       1000,
+			MaxItemBytes:   64 << 10,
+			MaxTotalBytes:  10 << 20,
+			VersionsKept:   10,
+			VersionDays:    14,
+			MaxTeamMembers: 5,
+		},
+	}
+	var err error
+	if c.RateLimitPerMinute, err = intOr(getenv("RATE_LIMIT_PER_MINUTE"), 120); err != nil {
+		return c, fmt.Errorf("RATE_LIMIT_PER_MINUTE: %w", err)
+	}
+	if !validVersion(c.MinClientVersion) {
+		return c, errors.New("MIN_CLIENT_VERSION must look like 1.6.0")
+	}
+	return c, nil
+}
+
+func or(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+func intOr(v string, def int) (int, error) {
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err == nil && n <= 0 {
+		err = errors.New("must be positive")
+	}
+	return n, err
+}
+
+func validVersion(v string) bool {
+	_, ok := ParseVersion(v)
+	return ok
+}
+
+// ParseVersion parses "1.6.2" (an optional leading "v" and any "-pre"/"+build"
+// suffix are ignored) into comparable parts.
+func ParseVersion(v string) ([3]int, bool) {
+	var out [3]int
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return out, false
+	}
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+// VersionLess reports whether a < b (both valid versions).
+func VersionLess(a, b [3]int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return false
+}
