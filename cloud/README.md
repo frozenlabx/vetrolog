@@ -9,6 +9,9 @@ before upload; the server stores ciphertext plus the minimum needed to route it
 (ids, sizes, timestamps). Keys exist only on your devices and, wrapped, under
 your recovery key. VetroLog works fully without the cloud; sync is opt-in.
 
+How sync works, step by step: [docs/cloud-sync.md](../docs/cloud-sync.md).
+Security design: [docs/cloud-security.md](../docs/cloud-security.md).
+
 Status: Release A is complete: accounts, device approval, recovery key,
 end-to-end encrypted sync, version history and restore, account export and
 deletion. The public instance runs at `https://vetrolog-api.fly.dev`.
