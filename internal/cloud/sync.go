@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,11 +58,34 @@ const (
 	syncLeaseTTL    = 3 * time.Minute
 	syncLease       = "cloud-sync"
 	maxPushRounds   = 3
-	payloadVersion  = 1
 	conflictSuffix  = " (conflict copy)"
 	kvClock         = "sync.hlc"
 	kvSyncedAccount = "sync.account"
+	// kvSkippedNewer records the payloadVersion of the app that skipped
+	// items written by a newer VetroLog. An app with a higher payloadVersion
+	// downloads everything again once, so those items arrive after updating.
+	kvSkippedNewer = "sync.skipped_newer"
 )
+
+// payloadVersion is the item format this app writes and understands. A
+// variable only so tests can play a newer app.
+var payloadVersion = 1
+
+// Why an incoming item was not applied. Both are skipped and logged, and the
+// pull moves on; any other error (the local database failing) stops the pull
+// so the next run fetches the same changes again.
+var (
+	// errTooNew: written by a newer VetroLog (a newer format or a kind this
+	// version doesn't know). Fetched again after updating.
+	errTooNew = errors.New("written by a newer VetroLog; update to sync it")
+	// errRefused: the item fails a check (doesn't decrypt, names another
+	// record, is older than what this device has). Never applied.
+	errRefused = errors.New("refused")
+)
+
+func refused(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errRefused, fmt.Sprintf(format, args...))
+}
 
 // kvRotationPending is set after removing a device that had the keys.
 const kvRotationPending = "cloud.rotation_pending"
@@ -313,6 +337,9 @@ func (e *engine) run(ctx context.Context) error {
 		return err
 	}
 	defer e.saveClock(ctx)
+	if err := e.resyncAfterUpdate(ctx); err != nil {
+		return err
+	}
 
 	e.s.mu.Lock()
 	rotate := e.s.rotatePend
@@ -367,6 +394,22 @@ func (e *engine) checkAccount(ctx context.Context) error {
 		return err
 	}
 	return e.kv().SetKV(ctx, kvSyncedAccount, user)
+}
+
+// resyncAfterUpdate downloads everything again when an older version of this
+// app skipped items it was too old to read, and this version is newer.
+func (e *engine) resyncAfterUpdate(ctx context.Context) error {
+	v, ok, err := e.kv().GetKV(ctx, kvSkippedNewer)
+	if err != nil || !ok || v == "" {
+		return err
+	}
+	if n, err := strconv.Atoi(v); err == nil && n >= payloadVersion {
+		return nil // still the version that skipped them
+	}
+	if err := e.opts.State.SetSeq(e.vault.ID, 0); err != nil {
+		return err
+	}
+	return e.kv().SetKV(ctx, kvSkippedNewer, "")
 }
 
 func (e *engine) loadClock(ctx context.Context) error {
@@ -424,8 +467,20 @@ func (e *engine) pull(ctx context.Context) error {
 			if e.seen != nil {
 				e.seen[it.ID] = true
 			}
-			if err := e.applyRemote(ctx, it); err != nil {
-				log.Printf("[Sync] skipped item %s: %v", it.ID, err)
+			err := e.applyRemote(ctx, it)
+			switch {
+			case err == nil:
+			case errors.Is(err, errTooNew):
+				log.Printf("[Sync] skipped item %s until VetroLog is updated", it.ID)
+				if err := e.kv().SetKV(ctx, kvSkippedNewer, strconv.Itoa(payloadVersion)); err != nil {
+					return err
+				}
+			case errors.Is(err, errRefused):
+				log.Printf("[Sync] refused item %s: %v", it.ID, err)
+			default:
+				// The position is not saved: the next run fetches these
+				// changes again (applying one twice changes nothing).
+				return fmt.Errorf("applying a change from another device: %w", err)
 			}
 		}
 		since = ch.Seq
@@ -471,23 +526,26 @@ func (e *engine) dropUnseen() error {
 func (e *engine) open(it protocol.Item) (*payload, error) {
 	vk, ok := e.key(it.KeyVersion)
 	if !ok {
-		return nil, fmt.Errorf("no key for version %d", it.KeyVersion)
+		return nil, refused("no key for version %d", it.KeyVersion)
 	}
 	plain, err := crypto.OpenItem(vk, crypto.ItemRef{VaultID: e.vault.ID, ItemID: it.ID, ItemType: it.Type}, it.Ciphertext)
 	if err != nil {
-		return nil, err
+		return nil, refused("%v", err)
 	}
 	var p payload
 	if err := json.Unmarshal(plain, &p); err != nil {
-		return nil, fmt.Errorf("damaged payload: %w", err)
+		return nil, refused("damaged payload: %v", err)
 	}
-	if p.V > payloadVersion {
-		return nil, errors.New("written by a newer VetroLog; update to sync it")
+	if p.V > payloadVersion || (kindOfType(it.Type) == "" && kindTypes[p.Kind] == "") {
+		// A newer format, or a type and kind this version doesn't know.
+		// The envelope's binding to the item type checks out (it decrypted),
+		// so this is not tampering.
+		return nil, errTooNew
 	}
 	// The item id and type are bound to the content, so the server can't
 	// move one record's content onto another.
 	if p.Kind == "" || kindTypes[p.Kind] != it.Type || itemIDFor(p.Kind, p.LocalID) != it.ID {
-		return nil, errors.New("item does not match its content")
+		return nil, refused("item does not match its content")
 	}
 	return &p, nil
 }
@@ -506,16 +564,16 @@ func (e *engine) applyRemote(ctx context.Context, it protocol.Item) error {
 	}
 	if st != nil {
 		if st.LocalID != p.LocalID || st.Kind != p.Kind {
-			return errors.New("item changed identity")
+			return refused("item changed identity")
 		}
 		// Refuse a version older than one already seen: the server replaying
 		// history (rollback).
 		if prev, ok := parseHLC(st.HLC); ok && p.HLC.Compare(prev) < 0 {
-			return errors.New("older than the version already synced (rollback refused)")
+			return refused("older than the version already synced (rollback)")
 		}
 	}
 	if err := e.clock.Observe(p.HLC); err != nil {
-		return err
+		return refused("%v", err)
 	}
 	src := e.opts.Sources[p.Kind]
 	if src == nil {

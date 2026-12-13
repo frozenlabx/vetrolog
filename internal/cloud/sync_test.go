@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +80,21 @@ func (d *device) conn(id string) *types.ConnectionConfig {
 		d.t.Fatal(err)
 	}
 	return c
+}
+
+// query returns a saved query by id, or nil.
+func (d *device) query(id string) *localstore.SavedQuery {
+	d.t.Helper()
+	list, err := d.queries.List()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	for i := range list {
+		if list[i].ID == id {
+			return &list[i]
+		}
+	}
+	return nil
 }
 
 // twoDevices: an account with encryption set up on a laptop and a desktop
@@ -288,7 +305,7 @@ func TestSyncRefusesRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := e.applyRemote(ctx, protocol.Item{ID: sum.ID, Type: protocol.TypeConnection, Rev: 99, KeyVersion: old.KeyVersion, Ciphertext: old.Ciphertext})
-	if err == nil || !strings.Contains(err.Error(), "rollback") {
+	if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), "rollback") {
 		t.Fatalf("replayed old version: %v", err)
 	}
 	if desktop.conn(sum.ID).Host != "new.internal" {
@@ -298,8 +315,8 @@ func TestSyncRefusesRollback(t *testing.T) {
 	other, _ := laptop.conns.Save(pgConn("other"))
 	laptop.sync()
 	err = e.applyRemote(ctx, protocol.Item{ID: other.ID, Type: protocol.TypeConnection, Rev: 100, KeyVersion: old.KeyVersion, Ciphertext: old.Ciphertext})
-	if err == nil {
-		t.Fatal("content of one item accepted under another id")
+	if !errors.Is(err, errRefused) {
+		t.Fatalf("content of one item accepted under another id: %v", err)
 	}
 	// A correctly sealed item that claims to be a different local record
 	// (e.g. a buggy or hostile client in the account) is refused too.
@@ -670,5 +687,103 @@ func TestDeleteAndExportAccount(t *testing.T) {
 	_ = json.Unmarshal(raw, &exp)
 	if len(exp.Vaults) != 1 || len(exp.Vaults[0].Items) == 0 {
 		t.Fatalf("local data not uploaded to the new account: %+v", exp.Vaults)
+	}
+}
+
+// flakySource fails to apply changes while failing is set, like a local
+// database that is full or locked.
+type flakySource struct {
+	Source
+	failing bool
+}
+
+func (f *flakySource) SyncApply(rec localstore.SyncRecord, expect int64, dirty bool) (bool, int64, error) {
+	if f.failing {
+		return false, 0, errors.New("disk I/O error")
+	}
+	return f.Source.SyncApply(rec, expect, dirty)
+}
+
+// A change that could not be applied because of a local error is fetched
+// again on the next run, not skipped for good.
+func TestPullRetriesAfterLocalError(t *testing.T) {
+	_, laptop, desktop := twoDevices(t)
+	q, err := laptop.queries.Save(localstore.SavedQuery{Name: "Daily", Query: "SELECT 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptop.sync()
+
+	flaky := &flakySource{Source: desktop.svc.sync.Sources[localstore.KindSavedQuery], failing: true}
+	desktop.svc.sync.Sources[localstore.KindSavedQuery] = flaky
+	if err := desktop.svc.SyncNow(context.Background()); err == nil {
+		t.Fatal("sync reported success though the change could not be applied")
+	}
+	if desktop.query(q.ID) != nil {
+		t.Fatal("query applied while the source was failing")
+	}
+
+	flaky.failing = false
+	desktop.sync()
+	if got := desktop.query(q.ID); got == nil || got.Query != "SELECT 1" {
+		t.Fatalf("query not fetched again after the error cleared: %+v", got)
+	}
+}
+
+// Items written by a newer VetroLog are skipped, and arrive once this device
+// is updated: the update downloads everything again.
+func TestSkippedNewerItemsArriveAfterUpdate(t *testing.T) {
+	_, laptop, desktop := twoDevices(t)
+	ctx := context.Background()
+
+	// The laptop runs a newer VetroLog: it writes a saved query in format v+1.
+	vault, err := laptop.svc.syncVault(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vk, ok := laptop.svc.VaultKey(vault.ID, uint32(vault.CurrentKeyVersion))
+	if !ok {
+		t.Fatal("no vault key")
+	}
+	id := "0193c5a0-0000-7000-8000-00000000abcd"
+	data, _ := json.Marshal(localstore.SavedQuery{ID: id, Name: "From the future", Query: "SELECT 2", CreatedAt: 1, UpdatedAt: 1})
+	itemID := itemIDFor(localstore.KindSavedQuery, id)
+	plain, _ := json.Marshal(payload{V: payloadVersion + 1, Kind: localstore.KindSavedQuery, LocalID: id,
+		HLC: crypto.HLC{Wall: time.Now().UnixMilli(), Node: "laptop"}, Data: data})
+	ct, err := crypto.SealItem(vk, crypto.ItemRef{VaultID: vault.ID, ItemID: itemID, ItemType: protocol.TypeSavedQuery}, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptop.svc.op.Lock()
+	err = laptop.svc.call(ctx, func(access string) error {
+		_, err := laptop.svc.api.Batch(ctx, access, vault.ID, "future-item-1", protocol.BatchRequest{Writes: []protocol.Write{
+			{ID: itemID, Type: protocol.TypeSavedQuery, KeyVersion: int(vk.Version), Ciphertext: ct}}})
+		return err
+	})
+	laptop.svc.op.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// This version can't read it: skipped, and syncing again doesn't loop.
+	desktop.sync()
+	desktop.sync()
+	if desktop.query(id) != nil {
+		t.Fatal("item in a newer format was applied")
+	}
+	if v, _, _ := desktop.db.GetKV(ctx, kvSkippedNewer); v != strconv.Itoa(payloadVersion) {
+		t.Fatalf("skip not recorded: %q", v)
+	}
+
+	// After updating, the item arrives.
+	old := payloadVersion
+	payloadVersion++
+	t.Cleanup(func() { payloadVersion = old })
+	desktop.sync()
+	if got := desktop.query(id); got == nil || got.Query != "SELECT 2" {
+		t.Fatalf("skipped item not fetched after updating: %+v", got)
+	}
+	if v, _, _ := desktop.db.GetKV(ctx, kvSkippedNewer); v != "" {
+		t.Fatalf("skip marker left behind: %q", v)
 	}
 }
